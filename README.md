@@ -162,3 +162,4 @@ Logs: `/workspace/logs/` (llama-server, control, mission, watchdog).
 ## License
 
 MIT, see `LICENSE`. Models are downloaded from Hugging Face and keep their own licenses.
+[![M8ven Score](https://m8ven.ai/badge/mcp/viskasnerimta-lm-with-mcp-170tools-eche2e?v=a70b580650ccdcd7c0ac1bcee1076fe7)](https://m8ven.ai/mcp/viskasnerimta-lm-with-mcp-170tools-eche2e?s=readme)
