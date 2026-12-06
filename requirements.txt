@@ -1,0 +1,28 @@
+# Python dependencies of the MCP servers and agent (the installer creates
+# separate venvs and installs these automatically; this file is for reference
+# and for running the servers in servers/ by hand).
+fastmcp
+requests
+chromadb
+sentence-transformers
+huggingface_hub
+jsonschema
+networkx
+# used by the advanced/mega servers
+beautifulsoup4
+trafilatura
+ddgs
+pyyaml
+pymupdf
+pillow
+croniter
+psutil
+watchdog
+rapidfuzz
+playwright
+duckdb
+pandas
+pyarrow
+openpyxl
+python-docx
+python-pptx

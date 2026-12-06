@@ -1,3 +1,5 @@
+[![M8ven Score](https://m8ven.ai/badge/mcp/viskasnerimta/lm_with_mcp_170tools)](https://m8ven.ai/mcp/viskasnerimta/lm_with_mcp_170tools?s=readme)
+
 # LM_with_MCP_170tools
 
 One-shot installer that turns a fresh GPU server (tested on vast.ai, Ubuntu + CUDA) into a self-hosted LLM workstation:
@@ -63,6 +65,19 @@ Every tool below is exposed to **both** the llama.cpp WebUI and the `vanguard` C
 - **Tool-call reliability:** hardened JSON schemas, argument coercion, instructive validation errors, automatic corrective turns, few-shot tool-call examples, `--tool-grammar` when supported.
 - **Self-healing:** watchdog restarts crashed services, context size is probed down automatically until the model fits, `vanguard doctor` / `vanguard selftest` for diagnostics.
 - **Plan mode:** the agent can be restricted to read-only planning; shell and background jobs are blocked in that mode.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `LM_with_MCP_170tools.sh` | **The installer. This is the only file you need to run.** It is self-contained and writes all files below itself. |
+| `servers/` | Readable copies of the MCP servers the installer writes (e.g. `mega_mcp.py` = the 170-tool server, plus search, RAG, memory, code, git, web, browser, docs, data, workspace, system, router, planner and others) |
+| `agent/` | The `vanguard` agent CLI, the mission supervisor and the control service |
+| `config/` | System prompt and tool rules given to the model |
+| `scripts/` | Watchdog and status helper scripts |
+| `requirements.txt` | Python packages the servers use (installed automatically by the installer) |
+
+The files in `servers/`, `agent/`, `config/` and `scripts/` are extracted verbatim from the installer so the code can be read and reviewed without digging through a 5,600-line shell script. If you change the installer, re-extract them.
 
 ## Requirements
 
@@ -162,4 +177,3 @@ Logs: `/workspace/logs/` (llama-server, control, mission, watchdog).
 ## License
 
 MIT, see `LICENSE`. Models are downloaded from Hugging Face and keep their own licenses.
-[![M8ven Score](https://m8ven.ai/badge/mcp/viskasnerimta-lm-with-mcp-170tools-eche2e?v=a70b580650ccdcd7c0ac1bcee1076fe7)](https://m8ven.ai/mcp/viskasnerimta-lm-with-mcp-170tools-eche2e?s=readme)

@@ -1655,13 +1655,15 @@ if __name__=="__main__": mcp.run(transport="stdio")
 WEB_MCP_PY
 
 cat > "$ADV_DIR/browser_mcp.py" <<'BROWSER_MCP_PY'
-import os,json,requests
+import os,json,inspect,requests
+from typing import Optional
 from fastmcp import FastMCP
 mcp=FastMCP("browser")
 BASE=f"http://{os.getenv('CONTROL_BIND','127.0.0.1')}:{os.getenv('CONTROL_PORT','8788')}"
 def call(action,**kwargs):
+    rpc_timeout=max(10,min(int(kwargs.pop("rpc_timeout",180)),600))
     r=requests.post(BASE+"/rpc",json={"tool":"browser","args":{"action":action,**kwargs}},
-                    timeout=max(10,min(int(kwargs.pop("rpc_timeout",180)),600)))
+                    timeout=rpc_timeout)
     r.raise_for_status(); d=r.json(); return d.get("result",d)
 
 for _n,_a,_kw in [
@@ -1689,6 +1691,13 @@ for _n,_a,_kw in [
             return json.dumps(call(action, **payload), ensure_ascii=False)
         f.__name__ = _n
         f.__doc__ = f"Playwright browser: {action}."
+        # FastMCP rejects **kwargs tools: expose an explicit keyword-only signature.
+        _types = {"timeout": int, "pixels": int, "clear": bool, "full_page": bool}
+        f.__signature__ = inspect.Signature([
+            inspect.Parameter(a, inspect.Parameter.KEYWORD_ONLY,
+                              default=None, annotation=Optional[_types.get(a, str)])
+            for a in params])
+        f.__annotations__ = {a: Optional[_types.get(a, str)] for a in params}
         return f
     mcp.tool(mk())
 
@@ -2075,7 +2084,7 @@ cat > "$MEGA_MCP_FILE" <<'MEGA_MCP_PY'
 #!/usr/bin/env python3
 from __future__ import annotations
 import base64, csv, datetime as dt, difflib, fnmatch, gzip, hashlib, io, json, math, mimetypes
-import os, platform, re, shutil, socket, sqlite3, statistics, subprocess, sys, tarfile, tempfile, time, traceback, urllib.parse, urllib.request, zipfile
+import os, platform, re, shlex, shutil, socket, sqlite3, statistics, subprocess, sys, tarfile, tempfile, time, traceback, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 ROOT = Path(os.environ.get("VANGUARD_ROOT", "/workspace")).resolve()
@@ -4980,7 +4989,9 @@ cat > "$LOCAL_MCP_DIR/server.py" <<'LOCAL_MCP_PY'
 #!/usr/bin/env python3
 """Exposes Vanguard's LocalTools as MCP tools so the llama.cpp WebUI can call them."""
 from __future__ import annotations
-import importlib.util, os, sys
+import importlib.util, inspect, os, sys
+from typing import Any, Optional
+_JSON_TYPES = {"string": str, "integer": int, "number": float, "boolean": bool, "array": list, "object": dict}
 from fastmcp import FastMCP
 
 AGENT_SCRIPT = os.environ.get("VANGUARD_AGENT_SCRIPT", "/workspace/agent/vanguard_agent.py")
@@ -5005,12 +5016,25 @@ for tool in tb.tools.values():
     if tool.group not in ("fs", "shell", "agent"): continue
     def make(fn=tool.fn):
         def call(**kwargs):
+            kwargs = {k: v for k, v in kwargs.items() if v is not None}
             try: return str(fn(**kwargs))
             except Exception as e: return f"ERROR: {type(e).__name__}: {e}"
         return call
     fn = make()
     fn.__name__ = tool.name
     fn.__doc__ = tool.description
+    # FastMCP rejects **kwargs tools: derive an explicit signature from the JSON schema.
+    _props = (tool.parameters or {}).get("properties", {}) or {}
+    _req = set((tool.parameters or {}).get("required", []) or [])
+    _params = []
+    for _k, _v in _props.items():
+        _t = _JSON_TYPES.get((_v or {}).get("type"), Any)
+        if _k in _req:
+            _params.append(inspect.Parameter(_k, inspect.Parameter.KEYWORD_ONLY, annotation=_t))
+        else:
+            _params.append(inspect.Parameter(_k, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Optional[_t]))
+    fn.__signature__ = inspect.Signature(_params)
+    fn.__annotations__ = {p.name: p.annotation for p in _params}
     mcp.tool(fn)
 
 if __name__ == "__main__":
