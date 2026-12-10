@@ -159,6 +159,18 @@ WEBUI_MCP_SERVERS=mega,web,rag,memory,code bash LM_with_MCP_170tools.sh # exactl
 
 You can also switch servers on and off in the WebUI under **+ → MCP Servers**.
 
+## Loading your own files into memory
+
+Ask the model in the WebUI, always with a path:
+
+> Call memory_index_memory with path="/workspace/memory/my_notes.md" and tags="notes"
+
+Files over ~2 MB are indexed in the background (so the WebUI call does not time out); ask for `memory_index_status` to see progress. Indexing writes in batches, uses the GPU for embeddings when ~1 GB of VRAM is free, and reports why a file was skipped. Search with `memory_search`.
+
+The default embedding model (`BAAI/bge-small-en-v1.5`) is English-centric. For other languages set `MEMORY_EMBED_MODEL=BAAI/bge-m3` before installing and re-index (indexes built with different models are not compatible).
+
+For a profile/context file you want the model to *always* know, paste it into **+ → System Message** instead; with 256k context even a ~100k-token file fits.
+
 ## Long context (up to 256k) and offloading
 
 By default the installer asks llama-server for **262,144 tokens** (capped at what the model was trained for, read from the GGUF header). For each context size it tries, fastest first:

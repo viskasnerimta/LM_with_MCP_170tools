@@ -24,3 +24,13 @@ def test_git_status(server, tmp_path):
 def test_system_info(server):
     _, out = server("system_mcp.py").call("system_info", {})
     assert out.strip()
+
+
+def test_memory_index_reports_missing_path(server, tmp_path):
+    s = server("memory_mcp.py", extra_env={"MEMORY_STORAGE": str(tmp_path / "mem")})
+    names = {t["name"] for t in s.tools()}
+    assert {"index_memory", "index_status", "memory_search"} <= names
+    _, out = s.call("index_memory", {"path": str(tmp_path / "nope.md")})
+    assert "does not exist" in out
+    _, out = s.call("index_status", {})
+    assert "No indexing jobs" in out
