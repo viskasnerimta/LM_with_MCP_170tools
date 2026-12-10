@@ -25,6 +25,15 @@ WORKSPACE = os.environ.get("VANGUARD_WORKDIR", ROOT)
 PORT = os.environ.get("LLAMA_PORT", "10100")
 BASE_URL = os.environ.get("VANGUARD_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 API_KEY = os.environ.get("VANGUARD_API_KEY", "")
+
+def _env_float(*names, default=0.0):
+    """First env var among names that parses as a float (TEMP is often a temp-dir path)."""
+    for n in names:
+        v = os.environ.get(n)
+        if v is None: continue
+        try: return float(v)
+        except ValueError: continue
+    return default
 MODEL = os.environ.get("VANGUARD_MODEL", "local-model")
 MCP_CONFIG = os.environ.get("MCP_CONFIG", os.path.join(CONFIG_DIR, "mcp-servers.json"))
 MAX_TOKENS = int(os.environ.get("AGENT_MAX_TOKENS", "12288"))
@@ -425,7 +434,7 @@ class LLMError(Exception):
 class LLM:
     def __init__(self, base=BASE_URL, key=API_KEY, model=MODEL):
         self.base = base; self.key = key; self.model = model; self.http = requests.Session()
-        self.temperature = float(os.environ.get("AGENT_TEMP", os.environ.get("TEMP", "0.7")))
+        self.temperature = _env_float("AGENT_TEMP", "LLAMA_TEMP", "TEMP", default=0.7)
         self.top_p = float(os.environ.get("TOP_P", "0.90"))
         self.n_ctx = int(os.environ.get("CTX_SIZE", "131072"))
         self.totals = {"prompt":0, "completion":0, "calls":0}
@@ -847,7 +856,7 @@ class LocalTools:
             ops_done.append(f"deleted {len(kill)} line(s)")
         elif int(start_line or 0) > 0:
             lines = text.splitlines(keepends=True); lo = max(1, int(start_line)); hi = max(lo, int(end_line or start_line))
-            if lo > len(lines) + 1: return f"ERROR: start_line past end"
+            if lo > len(lines) + 1: return "ERROR: start_line past end"
             repl = new if new.endswith("\n") or new == "" else new + ("\n" if text.endswith("\n") or "\n" in text else "")
             text = "".join(lines[:lo-1]) + repl + "".join(lines[hi:])
             ops_done.append(f"replaced lines {lo}-{min(hi, len(lines))}")

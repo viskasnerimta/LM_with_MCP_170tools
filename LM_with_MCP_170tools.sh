@@ -2,7 +2,20 @@
 set -Eeuo pipefail
 
 ###############################################################################
-# LM_with_MCP_170tools — VANGUARD v7.1 (WebUI-first llama.cpp + MCP deployment)
+# LM_with_MCP_170tools — VANGUARD v7.2 (WebUI-first llama.cpp + MCP deployment)
+#
+# v7.2 changes (everyday use):
+#   * Start-up questions are all asked first (model, context size, optional
+#     Serper key, rebuild llama.cpp?), then the install runs unattended.
+#   * Context size menu (16k ... 256k, model maximum, or a custom number).
+#     Non-interactive: CTX_SIZE=131072 (or 128k); CTX_FALLBACK=0 = fail instead of shrinking.
+#   * vanguard-ctl: status / ctx <n> / restart / stop / start / logs / key / tools,
+#     so the context can be changed later without reinstalling.
+#   * llama.cpp is only rebuilt when missing or when you ask (LLAMA_UPDATE=1).
+#   * SERPER_API_KEY is optional (web search tools just report it missing).
+#   * Fixes: TEMP=/tmp in the environment no longer breaks --temp; mega_llama_* and
+#     router tools now send the API key; the watchdog restarts a crashed
+#     llama-server and restarts services with their full environment.
 #
 # v7.1 changes:
 #   * Interactive model picker: choose a preset or any Hugging Face GGUF repo,
@@ -36,6 +49,7 @@ set -Eeuo pipefail
 ###############################################################################
 
 fatal(){ echo; echo "ERROR: $*" >&2; exit 1; }
+USER_CTX_SIZE="${CTX_SIZE:-${MAX_CONTEXT:-}}"   # set on the command line? then no context menu
 ROOT="${VANGUARD_ROOT:-/workspace}"
 LLAMA_DIR="${ROOT}/llama.cpp"
 MODEL_DIR="${ROOT}/model"
@@ -214,6 +228,15 @@ choose_model() {
 }
 
 mkdir -p "$CONFIG_DIR"
+# Re-use keys from the previous run unless they are set in the environment now.
+if [[ -f "$ROOT/vanguard_secrets.env" ]]; then
+    _env_hf="${HF_TOKEN:-}"; _env_serper="${SERPER_API_KEY:-}"; _env_key="${VANGUARD_API_KEY:-}"
+    # shellcheck disable=SC1091
+    . "$ROOT/vanguard_secrets.env" || true
+    HF_TOKEN="${_env_hf:-${HF_TOKEN:-}}"; SERPER_API_KEY="${_env_serper:-${SERPER_API_KEY:-}}"
+    VANGUARD_API_KEY="${_env_key:-${VANGUARD_API_KEY:-}}"
+    unset _env_hf _env_serper _env_key
+fi
 choose_model
 MODEL_BASENAME="${MODEL_HF_PATH##*/}"
 MODEL_FILE="${MODEL_DIR}/${MODEL_BASENAME}"
@@ -225,6 +248,94 @@ VANGUARD_MODEL="$MODEL_ALIAS"
 export MODEL_ALIAS VANGUARD_MODEL
 printf "SAVED_MODEL_REPO='%s'\nSAVED_MODEL_HF_PATH='%s'\n" "$MODEL_REPO" "$MODEL_HF_PATH" > "$MODEL_CHOICE_FILE"
 [[ -n "${HF_TOKEN:-}" ]] && export HF_TOKEN
+
+###############################################################################
+# CONTEXT SIZE (v7.2): how many tokens the model is loaded with.
+#   Interactive: menu.   Non-interactive: CTX_SIZE=131072 (or 128k, or max).
+#   CTX_FALLBACK=1 (default): if it does not fit even with offload, try smaller sizes.
+#   Change it later without reinstalling: vanguard-ctl ctx 64k
+###############################################################################
+CONTEXT_CHOICE_FILE="${CONFIG_DIR}/context_choice.env"
+CTX_WANT_MAX=0
+parse_ctx() {  # 131072 | 128k | max -> tokens (max -> 0)
+    local v="${1,,}"
+    if [[ "$v" == max ]]; then echo 0
+    elif [[ "$v" =~ ^([0-9]+)k$ ]]; then echo $(( BASH_REMATCH[1] * 1024 ))
+    elif [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 1024 )); then echo "$v"
+    else return 1; fi
+}
+choose_context() {
+    local saved="" def ans n
+    if [[ -s "$CONTEXT_CHOICE_FILE" ]]; then
+        saved="$(sed -n 's/^SAVED_CTX=//p' "$CONTEXT_CHOICE_FILE" | head -n1)"
+    fi
+    if [[ -n "$USER_CTX_SIZE" ]]; then
+        n="$(parse_ctx "$USER_CTX_SIZE")" || fatal "CTX_SIZE='$USER_CTX_SIZE' is not a context size (e.g. 131072, 128k, max)"
+    elif [[ ! -t 0 ]]; then
+        n="$(parse_ctx "${saved:-262144}" 2>/dev/null || echo 262144)"
+        echo "[context] non-interactive run -> ${n/#0/max}"
+    else
+        local -a sizes=(16384 32768 65536 131072 262144)
+        local -a notes=("fast, fits almost any GPU" "" "" "long documents" "longest; 24 GB GPUs need RAM offload (slower)")
+        def=5
+        echo
+        echo "================= CONTEXT SIZE ================="
+        echo "How many tokens should the model be loaded with? More context = longer chats"
+        echo "and documents, but more memory; past VRAM it spills into RAM and gets slower."
+        if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | sed 's/^/  GPU: /' || true
+        fi
+        local i
+        for i in "${!sizes[@]}"; do
+            [[ "$saved" == "${sizes[$i]}" ]] && def=$((i+1))
+            printf "  %d) %4dk  (%6d)   %s\n" "$((i+1))" "$(( sizes[i] / 1024 ))" "${sizes[$i]}" "${notes[$i]}"
+        done
+        echo "  6) the maximum this model was trained for (read from the GGUF)"
+        echo "  c) custom number (e.g. 100000 or 96k)"
+        [[ "$saved" == max ]] && def=6
+        read -r -p "Choose context [${def}]: " ans
+        ans="${ans:-$def}"
+        case "$ans" in
+            [1-5]) n="${sizes[$((ans-1))]}" ;;
+            6) n=0 ;;
+            c|C) read -r -p "Context size in tokens: " ans
+                 n="$(parse_ctx "$ans")" || fatal "Not a context size: $ans" ;;
+            *) n="$(parse_ctx "$ans")" || fatal "Invalid choice: $ans" ;;
+        esac
+        read -r -p "If it does not fit even with RAM offload, fall back to a smaller size? [Y/n]: " ans
+        [[ "${ans,,}" == n* ]] && CTX_FALLBACK=0
+    fi
+    if [[ "$n" == 0 ]]; then
+        CTX_WANT_MAX=1; CTX_SIZE=262144; printf "SAVED_CTX=max\n" > "$CONTEXT_CHOICE_FILE"
+        echo "[context] selected: model maximum (decided after the GGUF is read)"
+    else
+        CTX_SIZE="$n"; printf "SAVED_CTX=%s\n" "$n" > "$CONTEXT_CHOICE_FILE"
+        echo "[context] selected: ${CTX_SIZE} tokens$([[ "${CTX_FALLBACK:-1}" == 0 ]] && echo ' (no fallback)')"
+    fi
+    MAX_CONTEXT="$CTX_SIZE"
+}
+choose_context
+
+# Optional web-search key (Serper). Without it everything else works; search tools say so.
+if [[ -z "${SERPER_API_KEY:-}" && -t 0 ]]; then
+    echo
+    read -r -s -p "Serper API key for web search (Enter to skip): " SERPER_API_KEY || true
+    echo
+fi
+SERPER_API_KEY="${SERPER_API_KEY:-}"
+
+# Rebuilding llama.cpp takes minutes; only do it when missing or asked for.
+if [[ -z "${LLAMA_UPDATE:-}" ]]; then
+    LLAMA_UPDATE=0
+    if [[ ! -x "${LLAMA_DIR}/build/bin/llama-server" ]]; then
+        LLAMA_UPDATE=1
+    elif [[ -t 0 ]]; then
+        read -r -p "llama.cpp is already built. Update and rebuild it now? [y/N]: " _ans || true
+        [[ "${_ans,,}" == y* ]] && LLAMA_UPDATE=1
+    fi
+fi
+echo
+echo "[setup] answers saved; the rest runs unattended."
 
 # === FIX 1 (v5.4, user-requested) ===
 # Default is 'model': use the GGUF's own built-in chat template.
@@ -250,17 +361,21 @@ MCP_CONFIG="${CONFIG_DIR}/mcp-servers.json"
 
 LLAMA_PORT="${LLAMA_PORT:-10100}"
 CTX_SIZE="${CTX_SIZE:-262144}"
-MAX_CONTEXT="${MAX_CONTEXT:-262144}"
+MAX_CONTEXT="${MAX_CONTEXT:-$CTX_SIZE}"
+CTX_FALLBACK="${CTX_FALLBACK:-1}"   # 1 = if the chosen context does not fit, try smaller ones
 # OFFLOAD: auto = if the full context does not fit in VRAM, keep the context and move the
 #          KV cache and/or layers to system RAM; gpu = never offload (shrink context instead)
 OFFLOAD="${OFFLOAD:-auto}"
 MIN_CONTEXT="${MIN_CONTEXT:-16384}"
+(( CTX_SIZE < MIN_CONTEXT )) && MIN_CONTEXT="$CTX_SIZE"
 HEALTH_WAIT="${HEALTH_WAIT:-900}"
-CONTEXT_PROBE="${CONTEXT_PROBE:-1}"
+CONTEXT_PROBE="${CONTEXT_PROBE:-$CTX_FALLBACK}"
 GPU_LAYERS="${GPU_LAYERS:-99}"
 PARALLEL="${PARALLEL:-1}"
 KV_TYPE="${KV_TYPE:-q4_0}"
-TEMP="${TEMP:-0.7}"
+# LLAMA_TEMP, not TEMP: many systems export TEMP=/tmp (a temp directory).
+if [[ -z "${LLAMA_TEMP:-}" && "${TEMP:-}" =~ ^[0-9]*\.?[0-9]+$ ]]; then LLAMA_TEMP="$TEMP"; fi
+LLAMA_TEMP="${LLAMA_TEMP:-0.7}"
 TOP_P="${TOP_P:-0.90}"
 TOP_K="${TOP_K:-40}"
 REPEAT_PENALTY="${REPEAT_PENALTY:-1.1}"
@@ -279,7 +394,7 @@ if command -v sed >/dev/null 2>&1 && [[ -f "$0" ]]; then sed -i 's/\r$//' "$0" 2
 if [[ ! -s "$MODEL_FILE" && -z "${HF_TOKEN:-}" ]]; then
   echo "[warn] HF_TOKEN not set: fine for public repos, gated/private repos will fail."
 fi
-[[ -n "${SERPER_API_KEY:-}" ]] || fatal "SERPER_API_KEY is not set."
+[[ -n "${SERPER_API_KEY:-}" ]] || echo "[warn] SERPER_API_KEY not set: web search tools will be unavailable (everything else works)."
 
 mkdir -p "$MODEL_DIR" "$CONFIG_DIR" "$MCP_DIR" "$RAG_STORAGE" "$MEMORY_DIR" "$LOG_DIR" "$RUN_DIR" \
     "$AGENT_DIR" "$AGENT_STATE_DIR" "$AGENT_WORKDIR" "$CODE_SANDBOX_DIR" "$SKILLS_DIR" "$BIN_DIR" \
@@ -392,13 +507,16 @@ clone_or_update_llama() {
     rm -f "$tmp"
 }
 
-clone_or_update_llama || fatal "Failed to obtain llama.cpp"
-
-cd "$LLAMA_DIR"
-log "Building llama.cpp with CUDA..."
-cmake -S . -B build -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH}"
-cmake --build build --config Release -j"$(nproc)"
 LLAMA_SERVER="${LLAMA_DIR}/build/bin/llama-server"
+if [[ "$LLAMA_UPDATE" == "1" || ! -x "$LLAMA_SERVER" ]]; then
+    clone_or_update_llama || fatal "Failed to obtain llama.cpp"
+    cd "$LLAMA_DIR"
+    log "Building llama.cpp with CUDA..."
+    cmake -S . -B build -DGGML_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH}"
+    cmake --build build --config Release -j"$(nproc)"
+else
+    log "llama.cpp already built; skipping update (LLAMA_UPDATE=1 to rebuild)."
+fi
 [[ -x "$LLAMA_SERVER" ]] || fatal "llama-server was not built"
 "$LLAMA_SERVER" --version || true
 
@@ -1019,7 +1137,7 @@ def index_memory(path: str = "", text: str = "", tags: str = "", title: str = ""
     Files over ~2 MB are indexed in the background by default; poll memory_index_status."""
     _ensure_dirs()
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    indexed_sources, total_chunks, skipped = [], 0, []
+    indexed_sources, total_chunks = [], 0
     meta = _load_json(META_FILE, {"sources": {}})
     if text.strip():
         from llama_index.core import Document
@@ -1647,7 +1765,7 @@ chmod +x "$CONTROL_DIR/control.py"
 # ADVANCED MCP SERVERS
 ###############################################################################
 cat > "$ADV_DIR/web_mcp.py" <<'WEB_MCP_PY'
-import os, json, re
+import os, re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from fastmcp import FastMCP
@@ -1782,11 +1900,11 @@ for _n,_a,_kw in [
     ("browser_close",   "close",  {"page_id":"page_id"}),
     ("browser_evaluate","evaluate",{"expression":"expression","page_id":"page_id"}),
 ]:
-    def mk(action=_a, params=_kw):
+    def mk(action=_a, params=_kw, name=_n):
         def f(**kw):
             payload = {param: kw[arg] for arg, param in params.items() if arg in kw}
             return json.dumps(call(action, **payload), ensure_ascii=False)
-        f.__name__ = _n
+        f.__name__ = name
         f.__doc__ = f"Playwright browser: {action}."
         # FastMCP rejects **kwargs tools: expose an explicit keyword-only signature.
         _types = {"timeout": int, "pixels": int, "clear": bool, "full_page": bool}
@@ -2009,7 +2127,7 @@ if __name__=="__main__": mcp.run(transport="stdio")
 GIT_MCP_PY
 
 cat > "$ADV_DIR/workspace_mcp.py" <<'WORKSPACE_MCP_PY'
-import os,shutil,hashlib,fnmatch,zipfile,tarfile
+import os,shutil,hashlib,fnmatch,tarfile
 from pathlib import Path
 from fastmcp import FastMCP
 mcp=FastMCP("workspace"); ROOT=Path(os.getenv("VANGUARD_ROOT","/workspace")).resolve()
@@ -2464,7 +2582,7 @@ def tool_text_json_minify(a): return json.dumps(json.loads(a.get("text","")),ens
 def tool_text_yaml_parse(a):
     try:
         import yaml
-    except Exception as e: return "ERROR: PyYAML unavailable"
+    except Exception: return "ERROR: PyYAML unavailable"
     return json.dumps(yaml.safe_load(a.get("text","")),ensure_ascii=False,indent=2,default=str)
 def tool_text_csv_profile(a):
     text=a.get("text",""); rows=list(csv.reader(io.StringIO(text)))
@@ -2751,7 +2869,6 @@ def tool_sqlite_execute(a):
         cur=c.execute(q); c.commit()
     return json.dumps({"rowcount":cur.rowcount})
 def tool_csv_sql(a):
-    import tempfile
     text=a.get("csv","")
     fd,p=tempfile.mkstemp(suffix=".csv"); os.close(fd)
     Path(p).write_text(text,encoding="utf-8")
@@ -2781,12 +2898,16 @@ def tool_parquet_profile(a):
     except Exception:return "ERROR: pandas unavailable"
     df=pd.read_parquet(path(a["path"],True)); return json.dumps({"rows":len(df),"cols":len(df.columns),"columns":list(df.columns),"describe":json.loads(df.describe(include="all").to_json())},default=str)
 
+def llama_headers(extra=None):
+    h=dict(extra or {}); key=os.environ.get("VANGUARD_API_KEY","").strip()
+    if key: h["Authorization"]="Bearer "+key
+    return h
 def llama_get(a,endpoint):
     port=os.environ.get("LLAMA_PORT","10100"); url=f"http://127.0.0.1:{port}{endpoint}"
-    s,h,t=http("GET",url,{},int(a.get("timeout",20))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
+    s,h,t=http("GET",url,llama_headers(),None,int(a.get("timeout",20))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
 def llama_post(a,endpoint,payload):
     port=os.environ.get("LLAMA_PORT","10100"); url=f"http://127.0.0.1:{port}{endpoint}"
-    s,h,t=http("POST",url,{"Content-Type":"application/json"},payload,int(a.get("timeout",60))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
+    s,h,t=http("POST",url,llama_headers({"Content-Type":"application/json"}),payload,int(a.get("timeout",60))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
 def tool_llama_health(a): return llama_get(a,"/health")
 def tool_llama_props(a): return llama_get(a,"/props")
 def tool_llama_slots(a): return llama_get(a,"/slots")
@@ -3374,12 +3495,17 @@ def choose(kind):
     routes = load_cfg().get("routes", {})
     aliases = {"general":"primary","reasoning":"reasoning","coding":"coding","fast":"fast","vision":"vision","embedding":"embedding"}
     return routes.get(aliases.get(kind, kind)) or routes.get("primary") or {}
+def _is_local(url):
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
 def call(route, messages, max_tokens=2048, temperature=0.1):
     url = str(route.get("url","")).rstrip("/")
     if not url: raise RuntimeError("no route configured")
     model = route.get("model") or os.getenv("VANGUARD_MODEL","local-model")
     headers = {"Content-Type":"application/json"}
     key = route.get("api_key") or (os.getenv(route.get("api_key_env","")) if route.get("api_key_env") else "")
+    if not key and _is_local(url):   # the local llama-server always runs with VANGUARD_API_KEY
+        key = os.getenv("VANGUARD_API_KEY", "")
     if key: headers["Authorization"] = "Bearer " + key
     r = requests.post(url+"/v1/chat/completions", headers=headers,
                       json={"model":model,"messages":messages,"temperature":float(temperature),
@@ -3712,6 +3838,15 @@ WORKSPACE = os.environ.get("VANGUARD_WORKDIR", ROOT)
 PORT = os.environ.get("LLAMA_PORT", "10100")
 BASE_URL = os.environ.get("VANGUARD_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 API_KEY = os.environ.get("VANGUARD_API_KEY", "")
+
+def _env_float(*names, default=0.0):
+    """First env var among names that parses as a float (TEMP is often a temp-dir path)."""
+    for n in names:
+        v = os.environ.get(n)
+        if v is None: continue
+        try: return float(v)
+        except ValueError: continue
+    return default
 MODEL = os.environ.get("VANGUARD_MODEL", "local-model")
 MCP_CONFIG = os.environ.get("MCP_CONFIG", os.path.join(CONFIG_DIR, "mcp-servers.json"))
 MAX_TOKENS = int(os.environ.get("AGENT_MAX_TOKENS", "12288"))
@@ -4112,7 +4247,7 @@ class LLMError(Exception):
 class LLM:
     def __init__(self, base=BASE_URL, key=API_KEY, model=MODEL):
         self.base = base; self.key = key; self.model = model; self.http = requests.Session()
-        self.temperature = float(os.environ.get("AGENT_TEMP", os.environ.get("TEMP", "0.7")))
+        self.temperature = _env_float("AGENT_TEMP", "LLAMA_TEMP", "TEMP", default=0.7)
         self.top_p = float(os.environ.get("TOP_P", "0.90"))
         self.n_ctx = int(os.environ.get("CTX_SIZE", "131072"))
         self.totals = {"prompt":0, "completion":0, "calls":0}
@@ -4534,7 +4669,7 @@ class LocalTools:
             ops_done.append(f"deleted {len(kill)} line(s)")
         elif int(start_line or 0) > 0:
             lines = text.splitlines(keepends=True); lo = max(1, int(start_line)); hi = max(lo, int(end_line or start_line))
-            if lo > len(lines) + 1: return f"ERROR: start_line past end"
+            if lo > len(lines) + 1: return "ERROR: start_line past end"
             repl = new if new.endswith("\n") or new == "" else new + ("\n" if text.endswith("\n") or "\n" in text else "")
             text = "".join(lines[:lo-1]) + repl + "".join(lines[hi:])
             ops_done.append(f"replaced lines {lo}-{min(hi, len(lines))}")
@@ -5347,6 +5482,7 @@ cat > "$BIN_DIR/vanguard" <<WRAPPER_HEAD
 set -Eeuo pipefail
 export VANGUARD_ROOT="${ROOT}"
 [[ -f "${ROOT}/vanguard_secrets.env" ]] && source "${ROOT}/vanguard_secrets.env"
+[[ -f "${ROOT}/vanguard.env" ]] && source "${ROOT}/vanguard.env"
 export VANGUARD_CONFIG_DIR="${CONFIG_DIR}"
 export VANGUARD_STATE_DIR="${AGENT_STATE_DIR}"
 export VANGUARD_WORKDIR="\${VANGUARD_WORKDIR:-${AGENT_WORKDIR}}"
@@ -5364,12 +5500,11 @@ export VANGUARD_AGENT_VENV="${AGENT_VENV}"; export VANGUARD_AGENT_SCRIPT="${AGEN
 export LLAMA_PORT="\${LLAMA_PORT:-${LLAMA_PORT}}"
 export CTX_SIZE="\${CTX_SIZE:-${CTX_SIZE}}"
 export VANGUARD_MODEL="\${VANGUARD_MODEL:-${MODEL_ALIAS}}"
-export MAX_CONTEXT="\${MAX_CONTEXT:-262144}"
-export CONTEXT_PROBE="\${CONTEXT_PROBE:-1}"
+export MAX_CONTEXT="\${MAX_CONTEXT:-${CTX_SIZE}}"
 export BATCH_SIZE="\${BATCH_SIZE:-2048}"
 export UBATCH_SIZE="\${UBATCH_SIZE:-512}"
 export CUDA_ARCH="\${CUDA_ARCH:-86}"
-export PATH="/workspace/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH="${BIN_DIR}:\${PATH}"
 WRAPPER_HEAD
 
 cat >> "$BIN_DIR/vanguard" <<'WRAPPER_BODY'
@@ -5407,7 +5542,7 @@ ln -sf "$BIN_DIR/vanguard" /usr/local/bin/vanguard 2>/dev/null || true
 # NOTE: written via Python reading env, so JSON special chars can't break it.
 ###############################################################################
 log "Writing MCP config (WebUI will load all of these)..."
-SERPER_API_KEY="$SERPER_API_KEY" HF_TOKEN="${HF_TOKEN:-}" VANGUARD_API_KEY="${VANGUARD_API_KEY:-}" \
+SERPER_API_KEY="${SERPER_API_KEY:-}" HF_TOKEN="${HF_TOKEN:-}" VANGUARD_API_KEY="${VANGUARD_API_KEY:-}" \
 VANGUARD_ROOT="$ROOT" CONFIG_DIR="$CONFIG_DIR" \
 SEARCH_VENV="$SEARCH_VENV" SEARCH_DIR="$SEARCH_DIR" \
 RAG_VENV="$RAG_VENV" RAG_DIR="$RAG_DIR" \
@@ -5421,6 +5556,7 @@ LLAMA_PORT="$LLAMA_PORT" CONTROL_BIND="$CONTROL_BIND" CONTROL_PORT="$CONTROL_POR
 MISSION_BIND="$MISSION_BIND" MISSION_PORT="$MISSION_PORT" \
 MEDIA_DIR="$MEDIA_DIR" VANGUARD_STATE_DB="$VANGUARD_STATE_DB" \
 ROUTER_CONFIG="$ROUTER_CONFIG" EXPERIENCE_DB="$EXPERIENCE_DB" MCP_CONFIG="$MCP_CONFIG" \
+VANGUARD_MODEL="$MODEL_ALIAS" \
 "$PYTHON" - <<'PY_MCP'
 import json, os
 e = os.environ
@@ -5434,7 +5570,8 @@ cfg = {"mcpServers": {
               "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "VANGUARD_CONFIG_DIR": e["CONFIG_DIR"],
                       "VANGUARD_STATE_DIR": e["AGENT_STATE_DIR"], "VANGUARD_WORKDIR": e["AGENT_WORKDIR"],
                       "VANGUARD_AGENT_SCRIPT": f"{e['AGENT_DIR']}/vanguard_agent.py",
-                      "VANGUARD_LOCAL_MODE": "yolo"},
+                      "LLAMA_PORT": e["LLAMA_PORT"], "VANGUARD_API_KEY": e.get("VANGUARD_API_KEY",""),
+                      "VANGUARD_MODEL": e.get("VANGUARD_MODEL",""), "VANGUARD_LOCAL_MODE": "yolo"},
               "cwd": e["VANGUARD_ROOT"], "timeout_ms": 300000},
     "web": {"command": f"{e['ADV_VENV']}/bin/python", "args": [f"{e['ADV_DIR']}/web_mcp.py"], "env": {"SERPER_API_KEY": e.get("SERPER_API_KEY","")}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 180000},
     "browser": {"command": f"{e['ADV_VENV']}/bin/python", "args": [f"{e['ADV_DIR']}/browser_mcp.py"], "env": {"CONTROL_BIND": e["CONTROL_BIND"], "CONTROL_PORT": e["CONTROL_PORT"]}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 180000},
@@ -5450,10 +5587,10 @@ cfg = {"mcpServers": {
                        "MISSION_BIND": e["MISSION_BIND"], "MISSION_PORT": e["MISSION_PORT"]},
                "cwd": e["VANGUARD_ROOT"], "timeout_ms": 60000},
     "orchestrator": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/orchestrator_mcp.py"], "env": {"MISSION_BIND": e["MISSION_BIND"], "MISSION_PORT": e["MISSION_PORT"]}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 3600000},
-    "router": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/router_mcp.py"], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "ROUTER_CONFIG": e["ROUTER_CONFIG"]}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000},
+    "router": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/router_mcp.py"], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "ROUTER_CONFIG": e["ROUTER_CONFIG"], "VANGUARD_API_KEY": e.get("VANGUARD_API_KEY",""), "VANGUARD_MODEL": e.get("VANGUARD_MODEL","")}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000},
     "experience": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/experience_mcp.py"], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "EXPERIENCE_DB": e["EXPERIENCE_DB"]}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 120000},
-    "mega": {"command": f"{e['ADV_VENV']}/bin/python", "args": [e["MEGA_MCP_FILE"]], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "SERPER_API_KEY": e.get("SERPER_API_KEY",""), "MEGA_MCP_MAX_OUTPUT": e.get("MEGA_MCP_MAX_OUTPUT","60000")}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000},
-    "planner": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/planner_mcp.py"], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "VANGUARD_API_KEY": e.get("VANGUARD_API_KEY",""), "VANGUARD_MODEL": "local-model"}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000}
+    "mega": {"command": f"{e['ADV_VENV']}/bin/python", "args": [e["MEGA_MCP_FILE"]], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "VANGUARD_API_KEY": e.get("VANGUARD_API_KEY",""), "VANGUARD_MODEL": e.get("VANGUARD_MODEL",""), "SERPER_API_KEY": e.get("SERPER_API_KEY",""), "MEGA_MCP_MAX_OUTPUT": e.get("MEGA_MCP_MAX_OUTPUT","60000")}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000},
+    "planner": {"command": f"{e['MAX_VENV']}/bin/python", "args": [f"{e['MAX_DIR']}/planner_mcp.py"], "env": {"VANGUARD_ROOT": e["VANGUARD_ROOT"], "LLAMA_PORT": e["LLAMA_PORT"], "VANGUARD_API_KEY": e.get("VANGUARD_API_KEY",""), "VANGUARD_MODEL": e.get("VANGUARD_MODEL","local-model")}, "cwd": e["VANGUARD_ROOT"], "timeout_ms": 900000}
 }}
 with open(e["MCP_CONFIG"], "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2); f.write("\n")
@@ -5733,7 +5870,7 @@ if [[ "$MCP_FLAG_SUPPORTED" == "1" ]]; then
 fi
 supports_flag --media-path && LLAMA_CMD+=(--media-path "$MEDIA_DIR")
 supports_flag --slot-save-path && LLAMA_CMD+=(--slot-save-path "$KV_SLOTS_DIR")
-supports_flag --temp && LLAMA_CMD+=(--temp "$TEMP")
+supports_flag --temp && LLAMA_CMD+=(--temp "$LLAMA_TEMP")
 supports_flag --top-p && LLAMA_CMD+=(--top-p "$TOP_P")
 supports_flag --top-k && LLAMA_CMD+=(--top-k "$TOP_K")
 supports_flag --repeat-penalty && LLAMA_CMD+=(--repeat-penalty "$REPEAT_PENALTY")
@@ -5765,9 +5902,14 @@ PY_GGUF
 )
 [[ "$MODEL_CTX_TRAIN" =~ ^[0-9]+$ ]] || MODEL_CTX_TRAIN=0
 [[ "$MODEL_LAYERS" =~ ^[0-9]+$ ]] || MODEL_LAYERS=0
+if [[ "$CTX_WANT_MAX" == "1" ]]; then
+    if (( MODEL_CTX_TRAIN > 0 )); then MAX_CONTEXT="$MODEL_CTX_TRAIN"
+    else MAX_CONTEXT=262144; log "Trained context unknown; using ${MAX_CONTEXT} as 'maximum'."; fi
+    CTX_SIZE="$MAX_CONTEXT"
+fi
 if (( MODEL_CTX_TRAIN > 0 && MAX_CONTEXT > MODEL_CTX_TRAIN )) && [[ "${ALLOW_CTX_OVER_TRAIN:-0}" != "1" ]]; then
-    log "Model was trained for ${MODEL_CTX_TRAIN} tokens; capping MAX_CONTEXT ${MAX_CONTEXT} -> ${MODEL_CTX_TRAIN} (ALLOW_CTX_OVER_TRAIN=1 to override)."
-    MAX_CONTEXT="$MODEL_CTX_TRAIN"
+    log "Model was trained for ${MODEL_CTX_TRAIN} tokens; capping context ${MAX_CONTEXT} -> ${MODEL_CTX_TRAIN} (ALLOW_CTX_OVER_TRAIN=1 to override)."
+    MAX_CONTEXT="$MODEL_CTX_TRAIN"; CTX_SIZE="$MODEL_CTX_TRAIN"
 fi
 log "Model metadata: trained context=${MODEL_CTX_TRAIN:-?} layers=${MODEL_LAYERS:-?} | target context=${MAX_CONTEXT} | offload=${OFFLOAD}"
 
@@ -5776,8 +5918,8 @@ if [[ "${CONTEXT_PROBE}" == "1" ]]; then
 else
     CONTEXT_CANDIDATES=("${CTX_SIZE}")
 fi
-CONTEXT_CANDIDATES=($(printf '%s\n' "${CONTEXT_CANDIDATES[@]}" | awk -v max="$MAX_CONTEXT" -v min="$MIN_CONTEXT" \
-    '/^[0-9]+$/{ if (($0+0) <= (max+0) && ($0+0) >= (min+0) && !seen[$0]++) print }'))
+mapfile -t CONTEXT_CANDIDATES < <(printf '%s\n' "${CONTEXT_CANDIDATES[@]}" | awk -v max="$MAX_CONTEXT" -v min="$MIN_CONTEXT" \
+    '/^[0-9]+$/{ if (($0+0) <= (max+0) && ($0+0) >= (min+0) && !seen[$0]++) print }')
 (( ${#CONTEXT_CANDIDATES[@]} )) || CONTEXT_CANDIDATES=("$MAX_CONTEXT")
 
 # Offload strategies tried for EACH context size, fastest first:
@@ -5857,7 +5999,7 @@ log "llama-server healthy with context=${CTX_SIZE} (strategy=${LLAMA_STRATEGY})"
 log "Verifying WebUI tool registry..."
 TOOLS_JSON="${RUN_DIR}/tools.json"
 if curl -fsS -H "Authorization: Bearer ${VANGUARD_API_KEY}" "http://127.0.0.1:${LLAMA_PORT}/tools" > "$TOOLS_JSON" 2>/dev/null; then
-"$PYTHON" - "$TOOLS_JSON" <<'PY_VERIFY' || true
+"$PYTHON" - "$TOOLS_JSON" "${LLAMA_MCP_FOR_WEBUI:-$MCP_CONFIG}" <<'PY_VERIFY' || true
 import json, sys, collections, re
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -5894,12 +6036,16 @@ for i, t in enumerate(data):
     names.append(n)
 groups = collections.Counter(re.split(r"[_.:]", n, maxsplit=1)[0] for n in names)
 print(f"WebUI tool count: {len(names)}")
+open(sys.argv[1] + ".count", "w").write(str(len(names)))
 print("Servers represented:")
 for k, v in sorted(groups.items()):
     print(f"  {k:16s} {v} tool(s)")
 if bad:
     print(f"\n[WARN] {len(bad)} unparseable tool entries.")
-expected = {"search","rag","memory","code","util","local","web","docs","data","verify","mega"}
+try:
+    expected = set(json.load(open(sys.argv[2], encoding="utf-8"))["mcpServers"])
+except Exception:
+    expected = {"rag","memory","code","util","local","web","docs","data","verify","mega"}
 missing = expected - set(groups)
 if missing:
     print(f"\n[WARN] WebUI MCP prefixes not seen: {sorted(missing)}")
@@ -5917,50 +6063,11 @@ else
 fi
 
 ###############################################################################
-# WATCHDOG + ENV FILES + STATUS
+# ENV FILES + vanguard-ctl + WATCHDOG + STATUS
 ###############################################################################
-cat > "$ROOT/vanguard_watchdog.sh" <<'WATCHDOG_SCRIPT'
-#!/usr/bin/env bash
-set -Eeuo pipefail
-ROOT="${VANGUARD_ROOT:-/workspace}"
-INTERVAL="${WATCHDOG_INTERVAL:-15}"
-LOG_DIR="$ROOT/logs"; RUN_DIR="$ROOT/run"
-mkdir -p "$LOG_DIR" "$RUN_DIR"
-while sleep "$INTERVAL"; do
-  if ! curl -fsS "http://127.0.0.1:${LLAMA_PORT:-10100}/health" >/dev/null 2>&1; then
-    echo "[$(date '+%F %T')] llama health failed" >> "$LOG_DIR/watchdog.log"
-  fi
-  if ! curl -fsS "http://${CONTROL_BIND:-127.0.0.1}:${CONTROL_PORT:-8788}/health" >/dev/null 2>&1; then
-    pid="$(cat "$RUN_DIR/control.pid" 2>/dev/null || true)"
-    if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-      echo "[$(date '+%F %T')] restarting control" >> "$LOG_DIR/watchdog.log"
-      nohup "${VANGUARD_ADV_VENV}/bin/python" "$ROOT/control/control.py" >> "$LOG_DIR/control.log" 2>&1 &
-      echo $! > "$RUN_DIR/control.pid"
-    fi
-  fi
-  if ! curl -fsS "http://${MISSION_BIND:-127.0.0.1}:${MISSION_PORT:-8790}/health" >/dev/null 2>&1; then
-    pid="$(cat "$RUN_DIR/mission.pid" 2>/dev/null || true)"
-    if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-      echo "[$(date '+%F %T')] restarting mission" >> "$LOG_DIR/watchdog.log"
-      nohup "${VANGUARD_MAX_VENV}/bin/python" "$ROOT/maximum/mission_supervisor.py" >> "$LOG_DIR/mission.log" 2>&1 &
-      echo $! > "$RUN_DIR/mission.pid"
-    fi
-  fi
-done
-WATCHDOG_SCRIPT
-chmod +x "$ROOT/vanguard_watchdog.sh"
-
-if [[ "$WATCHDOG_ENABLED" == "1" ]]; then
-    if [[ -f "$RUN_DIR/watchdog.pid" ]]; then wpid="$(cat "$RUN_DIR/watchdog.pid" 2>/dev/null || true)"; [[ -z "$wpid" ]] || kill "$wpid" 2>/dev/null || true; fi
-    VANGUARD_ROOT="$ROOT" LLAMA_PORT="$LLAMA_PORT" CONTROL_BIND="$CONTROL_BIND" CONTROL_PORT="$CONTROL_PORT" \
-    MISSION_BIND="$MISSION_BIND" MISSION_PORT="$MISSION_PORT" \
-    VANGUARD_ADV_VENV="$ADV_VENV" VANGUARD_MAX_VENV="$MAX_VENV" \
-    WATCHDOG_INTERVAL="$WATCHDOG_INTERVAL" \
-    nohup "$ROOT/vanguard_watchdog.sh" > "$LOG_DIR/watchdog.stdout.log" 2>&1 &
-    echo "$!" > "$RUN_DIR/watchdog.pid"
-fi
-
 cat > "$ROOT/vanguard.env" <<ENV_FILE
+export VANGUARD_ROOT='${ROOT}'
+export VANGUARD_CONFIG_DIR='${CONFIG_DIR}'
 export LLAMA_PORT='${LLAMA_PORT}'
 export CTX_SIZE='${CTX_SIZE}'
 export MISSION_BIND='${MISSION_BIND}'
@@ -5969,26 +6076,295 @@ export CONTROL_BIND='${CONTROL_BIND}'
 export CONTROL_PORT='${CONTROL_PORT}'
 export VANGUARD_MODEL='${MODEL_ALIAS}'
 export VANGUARD_STATE_DB='${VANGUARD_STATE_DB}'
-export PATH='/workspace/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+export MEDIA_DIR='${MEDIA_DIR}'
+export DOWNLOAD_DIR='${DOWNLOAD_DIR}'
+export ARTIFACT_DIR='${ARTIFACT_DIR}'
+export BROWSER_PROFILE='${BROWSER_PROFILE}'
+export WORKER_ROOT='${WORKER_ROOT}'
+export MAX_WORKERS='${MAX_WORKERS}'
+export MISSION_MAX_STEPS='${MISSION_MAX_STEPS}'
+export WORKER_TIMEOUT='${WORKER_TIMEOUT}'
+export MISSION_MAX_ATTEMPTS='${MISSION_MAX_ATTEMPTS}'
+export LOG_DIR='${LOG_DIR}'
+export RUN_DIR='${RUN_DIR}'
+export VANGUARD_ADV_VENV='${ADV_VENV}'
+export VANGUARD_MAX_VENV='${MAX_VENV}'
+export WATCHDOG_INTERVAL='${WATCHDOG_INTERVAL}'
+export WATCHDOG_MAX_RESTARTS='${WATCHDOG_MAX_RESTARTS}'
+case ":\$PATH:" in *":${BIN_DIR}:"*) ;; *) export PATH="${BIN_DIR}:\$PATH" ;; esac
 ENV_FILE
 chmod 600 "$ROOT/vanguard.env"
 
-cat > "$ROOT/vanguard_secrets.env" <<SECRETS_ENV
-export HF_TOKEN='${HF_TOKEN:-}'
-export SERPER_API_KEY='${SERPER_API_KEY}'
-export VANGUARD_API_KEY='${VANGUARD_API_KEY:-}'
-SECRETS_ENV
+( umask 077
+  printf 'export HF_TOKEN=%q\nexport SERPER_API_KEY=%q\nexport VANGUARD_API_KEY=%q\n' \
+      "${HF_TOKEN:-}" "${SERPER_API_KEY:-}" "${VANGUARD_API_KEY:-}" > "$ROOT/vanguard_secrets.env" )
 chmod 600 "$ROOT/vanguard_secrets.env"
+
+cat > "$BIN_DIR/vanguard-ctl" <<'VANGUARD_CTL'
+#!/usr/bin/env bash
+# vanguard-ctl: everyday control of a running Vanguard deployment (no reinstall needed).
+#   vanguard-ctl status          what is running, context, offload, tool count
+#   vanguard-ctl ctx 131072      reload the model with another context size (also: 64k, 128k, 256k)
+#   vanguard-ctl restart         restart llama-server with the same settings
+#   vanguard-ctl stop | start    stop / start llama-server (the watchdog leaves a stopped server alone)
+#   vanguard-ctl logs [name]     follow a log: llama (default), control, mission, watchdog
+#   vanguard-ctl key             print the API key for the WebUI / OpenAI clients
+#   vanguard-ctl tools           tool count per MCP server as the WebUI sees it
+set -uo pipefail
+ROOT="${VANGUARD_ROOT:-/workspace}"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/vanguard.env" ]] && . "$ROOT/vanguard.env"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/vanguard_secrets.env" ]] && . "$ROOT/vanguard_secrets.env"
+LOG_DIR="${LOG_DIR:-$ROOT/logs}"; RUN_DIR="${RUN_DIR:-$ROOT/run}"
+CONFIG_DIR="${VANGUARD_CONFIG_DIR:-$ROOT/vanguard_config}"
+PORT="${LLAMA_PORT:-10100}"; BASE="http://127.0.0.1:${PORT}"
+CMD_FILE="$RUN_DIR/llama-server.cmd"
+HEALTH_WAIT="${HEALTH_WAIT:-900}"
+AUTH=(-H "Authorization: Bearer ${VANGUARD_API_KEY:-}")
+
+say()  { printf '%s\n' "$*"; }
+die()  { printf 'vanguard-ctl: %s\n' "$*" >&2; exit 1; }
+alive() { local pid; pid="$(cat "$RUN_DIR/$1.pid" 2>/dev/null || true)"; [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; }
+up()   { curl -fsS --max-time 5 "$1" >/dev/null 2>&1; }
+
+parse_ctx() {  # 131072 | 128k | 128K -> tokens
+    local v="${1,,}"
+    if [[ "$v" =~ ^([0-9]+)k$ ]]; then echo $(( BASH_REMATCH[1] * 1024 ))
+    elif [[ "$v" =~ ^[0-9]+$ ]]; then echo "$v"
+    else return 1; fi
+}
+
+load_cmd() {
+    [[ -s "$CMD_FILE" ]] || die "no saved llama-server command ($CMD_FILE). Run the installer once first."
+    eval "CMD=( $(cat "$CMD_FILE") )"
+}
+
+cmd_with() {  # cmd_with <ctx> <variant>  -> fills NEW from CMD; variant: same | kv-ram | fit
+    local ctx="$1" variant="$2" i skip=0
+    NEW=()
+    for ((i=0; i<${#CMD[@]}; i++)); do
+        if (( skip )); then skip=0; continue; fi
+        case "${CMD[$i]}" in
+            --ctx-size|-c) NEW+=(--ctx-size "$ctx"); skip=1 ;;
+            --n-gpu-layers|-ngl) if [[ "$variant" == fit ]]; then skip=1; else NEW+=("${CMD[$i]}"); fi ;;
+            --fit) skip=1 ;;
+            --no-kv-offload) ;;
+            *) NEW+=("${CMD[$i]}") ;;
+        esac
+    done
+    case "$variant" in
+        same) [[ " ${CMD[*]} " == *" --no-kv-offload "* ]] && NEW+=(--no-kv-offload)
+              [[ " ${CMD[*]} " == *" --fit on "* ]] && NEW+=(--fit on) ;;
+        kv-ram) NEW+=(--no-kv-offload) ;;
+        fit) NEW+=(--fit on) ;;
+    esac
+    return 0
+}
+
+stop_llama() {
+    local pid; pid="$(cat "$RUN_DIR/llama.pid" 2>/dev/null || true)"
+    if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null; sleep 2; kill -9 "$pid" 2>/dev/null; fi
+    pkill -f "llama-server.*--port ${PORT}" 2>/dev/null || true
+    rm -f "$RUN_DIR/llama.pid"
+}
+
+launch() {  # launch <array name> -> 0 when healthy
+    local -n arr="$1"
+    touch "$RUN_DIR/llama.stopped"            # keep the watchdog out while we switch
+    stop_llama
+    nohup "${arr[@]}" > "$LOG_DIR/llama-server.log" 2>&1 &
+    local pid=$!; echo "$pid" > "$RUN_DIR/llama.pid"
+    printf 'loading'
+    local t=0
+    while (( t < HEALTH_WAIT )); do
+        if up "$BASE/health"; then echo " ok"; rm -f "$RUN_DIR/llama.stopped"; return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        printf '.'; sleep 3; t=$((t + 3))
+    done
+    echo " failed"
+    grep -iE "out of memory|failed to allocate|cudaMalloc|error" "$LOG_DIR/llama-server.log" | tail -n 3
+    return 1
+}
+
+real_ctx() {
+    curl -fsS "${AUTH[@]}" "$BASE/props" 2>/dev/null | python3 -c \
+        'import json,sys; d=json.load(sys.stdin); print((d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx") or "?")' 2>/dev/null || echo "?"
+}
+
+strategy_of() {  # describe where the model lives from a command line
+    local c=" $* "
+    if [[ "$c" == *" --fit on "* ]]; then echo "fit (llama.cpp splits layers between GPU and RAM)"
+    elif [[ "$c" =~ --n-gpu-layers\ ([0-9]+) ]] && (( BASH_REMATCH[1] < 99 )) ; then echo "${BASH_REMATCH[1]} layers on GPU, rest in RAM"
+    elif [[ "$c" == *" --no-kv-offload "* ]]; then echo "weights on GPU, context (KV cache) in RAM"
+    else echo "everything on GPU"; fi
+}
+
+save_ctx() {
+    local ctx="$1"
+    printf '%q ' "${NEW[@]}" > "$CMD_FILE"
+    [[ -f "$ROOT/vanguard.env" ]] && sed -i "s/^export CTX_SIZE=.*/export CTX_SIZE='${ctx}'/" "$ROOT/vanguard.env"
+    mkdir -p "$CONFIG_DIR"; printf "SAVED_CTX=%s\n" "$ctx" > "$CONFIG_DIR/context_choice.env"
+}
+
+do_status() {
+    say "=== llama-server ==="
+    if up "$BASE/health"; then
+        say "  running on port ${PORT}   model: ${VANGUARD_MODEL:-?}"
+        say "  context: $(real_ctx) tokens"
+        [[ -s "$CMD_FILE" ]] && say "  placement: $(strategy_of "$(cat "$CMD_FILE")")"
+    elif [[ -f "$RUN_DIR/llama.stopped" ]]; then say "  stopped (vanguard-ctl start)"
+    elif alive llama; then say "  loading... (vanguard-ctl logs)"
+    else say "  NOT running (vanguard-ctl restart, or check vanguard-ctl logs)"; fi
+    say "=== services ==="
+    up "http://${CONTROL_BIND:-127.0.0.1}:${CONTROL_PORT:-8788}/health" && say "  control: ok" || say "  control: down"
+    up "http://${MISSION_BIND:-127.0.0.1}:${MISSION_PORT:-8790}/health" && say "  mission: ok" || say "  mission: down"
+    alive watchdog && say "  watchdog: ok" || say "  watchdog: off"
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        say "=== GPU ==="
+        nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader 2>/dev/null | sed 's/^/  /'
+    fi
+    if command -v free >/dev/null 2>&1; then
+        say "=== RAM ==="; free -h | awk 'NR==2{print "  used " $3 " of " $2}'
+    fi
+}
+
+do_tools() {
+    curl -fsS "${AUTH[@]}" "$BASE/tools" 2>/dev/null | python3 -c '
+import json, sys, collections, re
+d = json.load(sys.stdin)
+if isinstance(d, dict):
+    d = next((d[k] for k in ("tools", "data", "result", "items") if isinstance(d.get(k), list)), [])
+def name(t):
+    for k in ("name", "tool_name", "id"):
+        if isinstance(t.get(k), str): return t[k]
+    for w in ("function", "definition", "tool"):
+        if isinstance(t.get(w), dict) and isinstance(t[w].get("name"), str): return t[w]["name"]
+    return "?"
+c = collections.Counter(re.split(r"[_.:]", name(t), maxsplit=1)[0] for t in d if isinstance(t, dict))
+print(f"{sum(c.values())} tools in the WebUI")
+for k, v in sorted(c.items()): print(f"  {k:14s} {v}")
+' 2>/dev/null || die "llama-server is not answering on $BASE"
+}
+
+do_restart() {  # do_restart [ctx]
+    load_cmd
+    local old_ctx="" i
+    for ((i=0; i<${#CMD[@]}; i++)); do [[ "${CMD[$i]}" == --ctx-size ]] && old_ctx="${CMD[$((i+1))]}"; done
+    local ctx="${1:-$old_ctx}"
+    say "restarting llama-server with context=${ctx} (was ${old_ctx:-?})"
+    cmd_with "$ctx" same
+    if launch NEW; then save_ctx "$ctx"; say "context now: $(real_ctx) tokens | $(strategy_of "${NEW[*]}")"; return 0; fi
+    if [[ "$ctx" != "$old_ctx" ]]; then
+        if [[ " ${NEW[*]} " != *" --no-kv-offload "* ]]; then
+            say "does not fit as-is; trying with the context in system RAM (--no-kv-offload)"
+            cmd_with "$ctx" kv-ram
+            if launch NEW; then save_ctx "$ctx"; say "context now: $(real_ctx) tokens | $(strategy_of "${NEW[*]}")"; return 0; fi
+        fi
+        if "${CMD[0]}" --help 2>&1 | grep -q -- '--fit '; then
+            say "still too big; letting llama.cpp place layers itself (--fit on)"
+            cmd_with "$ctx" fit
+            if launch NEW; then save_ctx "$ctx"; say "context now: $(real_ctx) tokens | $(strategy_of "${NEW[*]}")"; return 0; fi
+        fi
+        say "context=${ctx} does not fit on this machine; going back to ${old_ctx}"
+        NEW=("${CMD[@]}")
+        launch NEW && { say "back on context=${old_ctx}"; return 1; }
+    fi
+    die "llama-server did not start; see: vanguard-ctl logs"
+}
+
+case "${1:-status}" in
+    status|st) do_status ;;
+    ctx|context)
+        [[ $# -ge 2 ]] || die "usage: vanguard-ctl ctx <tokens>   e.g. vanguard-ctl ctx 128k"
+        n="$(parse_ctx "$2")" || die "not a context size: $2 (use e.g. 65536 or 64k)"
+        (( n >= 1024 )) || die "context must be at least 1024 tokens"
+        do_restart "$n" ;;
+    restart) if [[ $# -ge 2 ]]; then n="$(parse_ctx "$2")" || die "not a context size: $2"; do_restart "$n"; else do_restart; fi ;;
+    stop) touch "$RUN_DIR/llama.stopped"; stop_llama; say "llama-server stopped (vanguard-ctl start to bring it back)" ;;
+    start) load_cmd; NEW=("${CMD[@]}"); launch NEW || die "llama-server did not start; see: vanguard-ctl logs" ;;
+    logs|log)
+        case "${2:-llama}" in
+            llama|llama-server) f="$LOG_DIR/llama-server.log" ;;
+            control|mission|watchdog) f="$LOG_DIR/$2.log" ;;
+            *) f="$LOG_DIR/$2" ;;
+        esac
+        [[ -f "$f" ]] || die "no such log: $f"
+        tail -n 60 -f "$f" ;;
+    key) [[ -n "${VANGUARD_API_KEY:-}" ]] || die "no API key found"; say "$VANGUARD_API_KEY" ;;
+    tools) do_tools ;;
+    help|-h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) die "unknown command: $1 (vanguard-ctl help)" ;;
+esac
+VANGUARD_CTL
+chmod +x "$BIN_DIR/vanguard-ctl"
+ln -sf "$BIN_DIR/vanguard-ctl" /usr/local/bin/vanguard-ctl 2>/dev/null || true
+rm -f "$RUN_DIR/llama.stopped"
+
+cat > "$ROOT/vanguard_watchdog.sh" <<'WATCHDOG_SCRIPT'
+#!/usr/bin/env bash
+# Vanguard watchdog: keeps control plane, mission supervisor and llama-server alive.
+# llama-server is only restarted when its process died (never while it is loading),
+# at most WATCHDOG_MAX_RESTARTS times in a row, and never after `vanguard-ctl stop`.
+set -uo pipefail
+ROOT="${VANGUARD_ROOT:-/workspace}"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/vanguard.env" ]] && . "$ROOT/vanguard.env"
+# shellcheck disable=SC1091
+[[ -f "$ROOT/vanguard_secrets.env" ]] && . "$ROOT/vanguard_secrets.env"
+INTERVAL="${WATCHDOG_INTERVAL:-15}"
+MAX_RESTARTS="${WATCHDOG_MAX_RESTARTS:-3}"
+LOG_DIR="${LOG_DIR:-$ROOT/logs}"; RUN_DIR="${RUN_DIR:-$ROOT/run}"
+mkdir -p "$LOG_DIR" "$RUN_DIR"
+note() { echo "[$(date '+%F %T')] $*" >> "$LOG_DIR/watchdog.log"; }
+alive() { local pid; pid="$(cat "$RUN_DIR/$1.pid" 2>/dev/null || true)"; [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; }
+healthy() { curl -fsS --max-time 5 "$1" >/dev/null 2>&1; }
+
+restart_python() {  # name venv script
+    note "restarting $1"
+    nohup "$2/bin/python" "$3" >> "$LOG_DIR/$1.log" 2>&1 &
+    echo $! > "$RUN_DIR/$1.pid"
+}
+
+llama_restarts=0
+while sleep "$INTERVAL"; do
+    if healthy "http://127.0.0.1:${LLAMA_PORT:-10100}/health"; then
+        llama_restarts=0
+    elif [[ -f "$RUN_DIR/llama.stopped" ]] || alive llama; then
+        :   # stopped on purpose, or still loading / busy
+    elif [[ -s "$RUN_DIR/llama-server.cmd" ]] && (( llama_restarts < MAX_RESTARTS )); then
+        llama_restarts=$((llama_restarts + 1))
+        note "llama-server process is gone; restart ${llama_restarts}/${MAX_RESTARTS}"
+        eval "cmd=( $(cat "$RUN_DIR/llama-server.cmd") )"
+        # shellcheck disable=SC2154
+        nohup "${cmd[@]}" >> "$LOG_DIR/llama-server.log" 2>&1 &
+        echo $! > "$RUN_DIR/llama.pid"
+    elif (( llama_restarts == MAX_RESTARTS )); then
+        note "llama-server keeps dying; giving up (see $LOG_DIR/llama-server.log, then: vanguard-ctl restart)"
+        llama_restarts=$((llama_restarts + 1))
+    fi
+
+    if ! healthy "http://${CONTROL_BIND:-127.0.0.1}:${CONTROL_PORT:-8788}/health" && ! alive control; then
+        restart_python control "${VANGUARD_ADV_VENV:-$ROOT/vanguard_advanced_venv}" "$ROOT/control/control.py"
+    fi
+    if ! healthy "http://${MISSION_BIND:-127.0.0.1}:${MISSION_PORT:-8790}/health" && ! alive mission; then
+        restart_python mission "${VANGUARD_MAX_VENV:-$ROOT/vanguard_max_venv}" "$ROOT/maximum/mission_supervisor.py"
+    fi
+done
+WATCHDOG_SCRIPT
+chmod +x "$ROOT/vanguard_watchdog.sh"
+
+if [[ "$WATCHDOG_ENABLED" == "1" ]]; then
+    if [[ -f "$RUN_DIR/watchdog.pid" ]]; then wpid="$(cat "$RUN_DIR/watchdog.pid" 2>/dev/null || true)"; [[ -z "$wpid" ]] || kill "$wpid" 2>/dev/null || true; fi
+    VANGUARD_ROOT="$ROOT" nohup "$ROOT/vanguard_watchdog.sh" > "$LOG_DIR/watchdog.stdout.log" 2>&1 &
+    echo "$!" > "$RUN_DIR/watchdog.pid"
+fi
 
 cat > "$ROOT/vanguard_status.sh" <<'STATUS_SCRIPT'
 #!/usr/bin/env bash
-set -e
-ROOT=/workspace; PORT="${LLAMA_PORT:-10100}"
-[ -f /workspace/vanguard_secrets.env ] && . /workspace/vanguard_secrets.env
-echo "=== llama-server ==="; curl -fsS "http://127.0.0.1:${PORT}/health" || true; echo
-echo "=== WebUI tools ==="; curl -fsS -H "Authorization: Bearer ${VANGUARD_API_KEY:-}" "http://127.0.0.1:${PORT}/tools" 2>/dev/null | head -c 8000 || true; echo
-echo "=== control ==="; curl -fsS "http://${CONTROL_BIND:-127.0.0.1}:${CONTROL_PORT:-8788}/health" 2>/dev/null || true; echo
-echo "=== mission ==="; curl -fsS "http://${MISSION_BIND:-127.0.0.1}:${MISSION_PORT:-8790}/health" 2>/dev/null || true; echo
+# Short health report (kept for old habits; same as: vanguard-ctl status && vanguard doctor)
+ROOT="${VANGUARD_ROOT:-/workspace}"
+"$ROOT/bin/vanguard-ctl" status
 echo "=== vanguard doctor ==="; "$ROOT/bin/vanguard" doctor 2>&1 || true
 STATUS_SCRIPT
 chmod +x "$ROOT/vanguard_status.sh"
@@ -5996,77 +6372,46 @@ chmod +x "$ROOT/vanguard_status.sh"
 ###############################################################################
 # FINAL
 ###############################################################################
+TOOL_COUNT="$(cat "${TOOLS_JSON}.count" 2>/dev/null || echo '?')"
+case "$LLAMA_STRATEGY" in
+    gpu)    PLACEMENT="everything on the GPU (fastest)" ;;
+    fit)    PLACEMENT="llama.cpp split the model between GPU and RAM (--fit)" ;;
+    kv-ram) PLACEMENT="weights on the GPU, context in system RAM" ;;
+    ngl:*)  PLACEMENT="${LLAMA_STRATEGY#ngl:} layers on the GPU, the rest in RAM" ;;
+    *)      PLACEMENT="$LLAMA_STRATEGY" ;;
+esac
+if [[ "${SHOW_API_KEY:-0}" == "1" ]]; then KEY_SHOWN="$VANGUARD_API_KEY"
+else KEY_SHOWN="${VANGUARD_API_KEY:0:6}…  (full key: vanguard-ctl key)"; fi
+SEARCH_STATE="on"; [[ -n "${SERPER_API_KEY:-}" ]] || SEARCH_STATE="off (no SERPER_API_KEY)"
+
 cat <<FINAL_REPORT
 
 ============================================================
-              VANGUARD v7.0 ULTRA DEPLOYMENT COMPLETE
-              (WebUI-first — all tools in the WebUI)
+  VANGUARD v7.2 is running
 ============================================================
+  Model:     ${MODEL_ALIAS}   (${MODEL_REPO} / ${MODEL_HF_PATH})
+  Context:   ${CTX_SIZE} tokens
+  Placement: ${PLACEMENT}
+  Tools:     ${TOOL_COUNT} in the WebUI   web search: ${SEARCH_STATE}
 
-v7.0 reliability/performance upgrades applied:
-  * Chat template default is now the model's built-in template.
-    (The previous Gemma-3 download path has been removed.)
-  * Every path/url/query/command schema field is hardened with an explicit
-    "NEVER a number, NEVER -1, NEVER null" description.
-  * The agent drops -1/null/"path" placeholders and coerces number-for-string.
-  * validate_args errors include a concrete valid example for the model to copy.
-  * After a schema failure the loop injects a corrective user turn.
-  * The system prompt carries a canonical few-shot tool-call block.
-  * llama-server is started with --tool-grammar when supported.
-  * Native llama.cpp MCP config is used directly; no custom WebUI MCP bridge is required.
-  * A 170-tool stdlib MCP server is exposed as the 'mega_*' namespace.
-  * Tool-registry validation fails installation if fewer than 100 tools are exposed.
-  * Context probing automatically falls back until llama-server is healthy.
+  WebUI / OpenAI API
+    inside the container:  http://127.0.0.1:${LLAMA_PORT}
+    from your browser:     http://<public IP>:<external port mapped to ${LLAMA_PORT}>
+                           (vast.ai: instance card -> IP/port button)
+    API key:               ${KEY_SHOWN}
+                           WebUI: Settings -> API Key
 
-Chat-template options (no Gemma-3 download anymore):
-  Default:      uses the GGUF's built-in template
-  Tool-aware:   VANGUARD_CHAT_TEMPLATE=tool  bash LM_with_MCP_170tools.sh
-                (downloads NousResearch/Hermes-3-Llama-3.1-8B chat_template.jinja)
+  Everyday commands
+    vanguard-ctl status        what is running, context, GPU/RAM use
+    vanguard-ctl ctx 128k      reload the model with another context (no reinstall)
+    vanguard-ctl restart       restart llama-server with the same settings
+    vanguard-ctl logs          follow the llama-server log (Ctrl+C to leave)
+    vanguard-ctl tools         tool count per MCP server
+    vanguard chat              autonomous agent in this terminal
+    vanguard run "task"        one task, then exit
 
-Model:
-  ${MODEL_REPO} / ${MODEL_HF_PATH}   (alias: ${MODEL_ALIAS})
-
-WebUI / OpenAI API:
-  http://<VAST-IP>:${LLAMA_PORT}
-  API key: ${VANGUARD_API_KEY}
-  (saved in ${CONFIG_DIR}/api_key; paste it into WebUI Settings -> API Key,
-   or send "Authorization: Bearer <key>" from your own clients)
-
-The WebUI loads ALL MCP tools plus llama-server's native tools.
-
-  local_*        — vanguard chat's enhanced tools (edit_file multi-mode,
-                   write_file preview, bash, bg, glob, grep, list_dir,
-                   delegate, skill, ask_user) run headless (mode=yolo).
-  browser_* / control_*  — call the control plane on :${CONTROL_PORT}
-  orchestrator_* — call the mission supervisor on :${MISSION_PORT}
-
-Defaults:
-  context=${CTX_SIZE}   kv=${KV_TYPE}   temp=${TEMP}   repeat_penalty=${REPEAT_PENALTY}
-  batch=${BATCH_SIZE}   ubatch=${UBATCH_SIZE}   cuda_arch=${CUDA_ARCH}
-  mega MCP: 170 tools (+ existing specialized MCP servers)
-
-To trigger a full autonomous agent run FROM the WebUI:
-  call control_task_run(task="...") then poll control_task_get(id=...).
-
-Two frontends, same brain:
-  WebUI          — single-turn chat with all tools
-  vanguard chat  — multi-step autonomous agent
-
-Commands:
-  source /workspace/vanguard.env
-  vanguard doctor
-  vanguard chat
-  vanguard run "task" --json
-  vanguard selftest
-  /workspace/vanguard_status.sh
-
-Logs:
-  /workspace/logs/llama-server.log
-  /workspace/logs/control.log
-  /workspace/logs/mission.log
-  /workspace/logs/watchdog.log
-  /workspace/agent_state/logs/mcp-<server>.log
-
+  Running the installer again re-uses your answers and keys and does not
+  rebuild llama.cpp (LLAMA_UPDATE=1 to rebuild).  Logs: ${LOG_DIR}/
 ============================================================
 FINAL_REPORT
 

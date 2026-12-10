@@ -11,12 +11,17 @@ def choose(kind):
     routes = load_cfg().get("routes", {})
     aliases = {"general":"primary","reasoning":"reasoning","coding":"coding","fast":"fast","vision":"vision","embedding":"embedding"}
     return routes.get(aliases.get(kind, kind)) or routes.get("primary") or {}
+def _is_local(url):
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
 def call(route, messages, max_tokens=2048, temperature=0.1):
     url = str(route.get("url","")).rstrip("/")
     if not url: raise RuntimeError("no route configured")
     model = route.get("model") or os.getenv("VANGUARD_MODEL","local-model")
     headers = {"Content-Type":"application/json"}
     key = route.get("api_key") or (os.getenv(route.get("api_key_env","")) if route.get("api_key_env") else "")
+    if not key and _is_local(url):   # the local llama-server always runs with VANGUARD_API_KEY
+        key = os.getenv("VANGUARD_API_KEY", "")
     if key: headers["Authorization"] = "Bearer " + key
     r = requests.post(url+"/v1/chat/completions", headers=headers,
                       json={"model":model,"messages":messages,"temperature":float(temperature),

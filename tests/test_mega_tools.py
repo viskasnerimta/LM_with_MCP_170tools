@@ -1,5 +1,4 @@
 """Exercise the 170-tool mega server over real MCP stdio."""
-import json
 import pytest
 
 

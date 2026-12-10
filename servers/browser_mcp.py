@@ -48,11 +48,11 @@ for _n,_a,_kw in [
     ("browser_close",   "close",  {"page_id":"page_id"}),
     ("browser_evaluate","evaluate",{"expression":"expression","page_id":"page_id"}),
 ]:
-    def mk(action=_a, params=_kw):
+    def mk(action=_a, params=_kw, name=_n):
         def f(**kw):
             payload = {param: kw[arg] for arg, param in params.items() if arg in kw}
             return json.dumps(call(action, **payload), ensure_ascii=False)
-        f.__name__ = _n
+        f.__name__ = name
         f.__doc__ = f"Playwright browser: {action}."
         # FastMCP rejects **kwargs tools: expose an explicit keyword-only signature.
         _types = {"timeout": int, "pixels": int, "clear": bool, "full_page": bool}

@@ -1,4 +1,4 @@
-import os,shutil,hashlib,fnmatch,zipfile,tarfile
+import os,shutil,hashlib,fnmatch,tarfile
 from pathlib import Path
 from fastmcp import FastMCP
 mcp=FastMCP("workspace"); ROOT=Path(os.getenv("VANGUARD_ROOT","/workspace")).resolve()

@@ -284,7 +284,7 @@ def tool_text_json_minify(a): return json.dumps(json.loads(a.get("text","")),ens
 def tool_text_yaml_parse(a):
     try:
         import yaml
-    except Exception as e: return "ERROR: PyYAML unavailable"
+    except Exception: return "ERROR: PyYAML unavailable"
     return json.dumps(yaml.safe_load(a.get("text","")),ensure_ascii=False,indent=2,default=str)
 def tool_text_csv_profile(a):
     text=a.get("text",""); rows=list(csv.reader(io.StringIO(text)))
@@ -571,7 +571,6 @@ def tool_sqlite_execute(a):
         cur=c.execute(q); c.commit()
     return json.dumps({"rowcount":cur.rowcount})
 def tool_csv_sql(a):
-    import tempfile
     text=a.get("csv","")
     fd,p=tempfile.mkstemp(suffix=".csv"); os.close(fd)
     Path(p).write_text(text,encoding="utf-8")
@@ -601,12 +600,16 @@ def tool_parquet_profile(a):
     except Exception:return "ERROR: pandas unavailable"
     df=pd.read_parquet(path(a["path"],True)); return json.dumps({"rows":len(df),"cols":len(df.columns),"columns":list(df.columns),"describe":json.loads(df.describe(include="all").to_json())},default=str)
 
+def llama_headers(extra=None):
+    h=dict(extra or {}); key=os.environ.get("VANGUARD_API_KEY","").strip()
+    if key: h["Authorization"]="Bearer "+key
+    return h
 def llama_get(a,endpoint):
     port=os.environ.get("LLAMA_PORT","10100"); url=f"http://127.0.0.1:{port}{endpoint}"
-    s,h,t=http("GET",url,{},int(a.get("timeout",20))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
+    s,h,t=http("GET",url,llama_headers(),None,int(a.get("timeout",20))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
 def llama_post(a,endpoint,payload):
     port=os.environ.get("LLAMA_PORT","10100"); url=f"http://127.0.0.1:{port}{endpoint}"
-    s,h,t=http("POST",url,{"Content-Type":"application/json"},payload,int(a.get("timeout",60))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
+    s,h,t=http("POST",url,llama_headers({"Content-Type":"application/json"}),payload,int(a.get("timeout",60))); return json.dumps({"status":s,"body":json_or_text(t)},ensure_ascii=False)[:MAX_OUTPUT]
 def tool_llama_health(a): return llama_get(a,"/health")
 def tool_llama_props(a): return llama_get(a,"/props")
 def tool_llama_slots(a): return llama_get(a,"/slots")

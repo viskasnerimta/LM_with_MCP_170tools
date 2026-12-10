@@ -9,6 +9,7 @@ One-shot installer that turns a fresh GPU server (tested on vast.ai, Ubuntu + CU
 - **Every tool declares MCP annotations** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so clients can ask before anything destructive
 - **Up to 256k context** with automatic KV-cache / layer offloading to system RAM when VRAM is not enough
 - **`vanguard` CLI**: a multi-step autonomous agent that uses the same tools as the WebUI
+- **`vanguard-ctl`**: everyday control: status, change the context size, restart, logs, API key
 - **Self-healing**: watchdog, health checks, automatic context + offload probing, tool-call schema hardening and auto-correction
 - **Tested**: pytest suite that starts every server over real MCP stdio and calls its tools (runs in GitHub Actions)
 
@@ -102,19 +103,18 @@ The files in `servers/`, `agent/`, `config/` and `scripts/` are byte-identical t
 | Linux GPU server with CUDA | NVIDIA GPU; `CUDA_ARCH` defaults to `86` (RTX 30xx / A-series), set e.g. `89` for RTX 40xx, `120` for RTX 50xx |
 | Disk | model size + ~15 GB for builds and tools |
 | VRAM | roughly the GGUF file size + a few GB for context; with `OFFLOAD=auto` the rest of a long context goes to system RAM |
-| `SERPER_API_KEY` | required, for the web-search tools ([serper.dev](https://serper.dev)) |
+| `SERPER_API_KEY` | optional, for the web-search tools ([serper.dev](https://serper.dev)); asked for at start, Enter skips |
 | `HF_TOKEN` | optional, only for gated or private Hugging Face repos |
 | `VANGUARD_API_KEY` | optional; if empty, a random key is generated for you |
 
 ## Quick start
 
 ```bash
-export SERPER_API_KEY=your_serper_key
 # export HF_TOKEN=hf_...            # only for gated/private models
 bash LM_with_MCP_170tools.sh
 ```
 
-The script asks which model to download:
+All questions come first; after that the install runs unattended. First, which model to download:
 
 ```
 ================= MODEL SELECTION =================
@@ -126,7 +126,41 @@ The script asks which model to download:
   c) Custom Hugging Face repo (any GGUF repo, e.g. bartowski/...)
 ```
 
-…then lists every `.gguf` in that repo with its size so you can pick the quantisation. Your choice is remembered for the next run (`/workspace/vanguard_config/model_choice.env`).
+…then lists every `.gguf` in that repo with its size so you can pick the quantisation. Next, how much context to load the model with:
+
+```
+================= CONTEXT SIZE =================
+  GPU: NVIDIA GeForce RTX 3090, 24576 MiB
+  1)   16k  ( 16384)   fast, fits almost any GPU
+  2)   32k  ( 32768)
+  3)   64k  ( 65536)
+  4)  128k  (131072)   long documents
+  5)  256k  (262144)   longest; 24 GB GPUs need RAM offload (slower)
+  6) the maximum this model was trained for (read from the GGUF)
+  c) custom number (e.g. 100000 or 96k)
+Choose context [5]:
+If it does not fit even with RAM offload, fall back to a smaller size? [Y/n]:
+```
+
+Then an optional Serper key (hidden input, Enter skips), and, if llama.cpp is already built, whether to rebuild it (default no, which makes re-runs much faster).
+
+Every answer is remembered for the next run (`/workspace/vanguard_config/model_choice.env`, `context_choice.env`), and keys are re-used from `/workspace/vanguard_secrets.env`, so a second run is mostly pressing Enter.
+
+When it finishes you get a short summary: model, context, where the model ended up (GPU / RAM), tool count, URL, the first characters of the API key and the everyday commands.
+
+## Everyday use: `vanguard-ctl`
+
+```bash
+vanguard-ctl status        # what is running, context, placement (GPU/RAM), GPU and RAM use
+vanguard-ctl ctx 128k      # reload the model with another context size, no reinstall
+vanguard-ctl restart       # restart llama-server with the same settings
+vanguard-ctl stop | start  # the watchdog leaves a stopped server alone
+vanguard-ctl logs          # follow the llama-server log (also: control, mission, watchdog)
+vanguard-ctl key           # print the API key
+vanguard-ctl tools         # tool count per MCP server, as the WebUI sees it
+```
+
+`vanguard-ctl ctx` keeps the current placement if the new size fits; if not it moves the context to system RAM (`--no-kv-offload`), then lets llama.cpp split the layers (`--fit on`), and if even that fails it goes back to the previous size. The working command is saved and becomes the default for the watchdog and for the next install run.
 
 ## Changing the model
 
@@ -173,19 +207,21 @@ For a profile/context file you want the model to *always* know, paste it into **
 
 ## Long context (up to 256k) and offloading
 
-By default the installer asks llama-server for **262,144 tokens** (capped at what the model was trained for, read from the GGUF header). For each context size it tries, fastest first:
+You pick the size in the start-up menu (default **262,144 tokens**); it is capped at what the model was trained for (read from the GGUF header). For each context size it tries, fastest first:
 
 1. `gpu`: everything in VRAM
 2. `fit`: llama.cpp `--fit on` decides how many layers stay on the GPU (newer llama.cpp builds)
 3. `kv-ram`: all layers on the GPU, KV cache in system RAM (`--no-kv-offload`)
 4. `ngl:N`: only part of the layers on the GPU, the rest in system RAM
 
-Only if every strategy fails does it step down to a smaller context. The chosen command is saved to `/workspace/run/llama-server.cmd`. Example: Gemma 4 31B Q4_K_M (~19 GB) on a 24 GB RTX 3090 cannot hold a 256k KV cache in VRAM, so the probe moves the KV cache or some layers to system RAM and keeps the full context. Generation is slower than all-in-VRAM; leave enough system RAM (64 GB+ recommended for 256k).
+Only if every strategy fails does it step down to a smaller context (answer `n` to the fallback question, or `CTX_FALLBACK=0`, to fail instead). The chosen command is saved to `/workspace/run/llama-server.cmd`. Example: Gemma 4 31B Q4_K_M (~19 GB) on a 24 GB RTX 3090 cannot hold a 256k KV cache in VRAM, so the probe moves the KV cache or some layers to system RAM and keeps the full context. Generation is slower than all-in-VRAM; leave enough system RAM (64 GB+ recommended for 256k).
 
 ```bash
-MAX_CONTEXT=262144 OFFLOAD=auto bash LM_with_MCP_170tools.sh   # default: keep 256k, offload if needed
-OFFLOAD=gpu bash LM_with_MCP_170tools.sh                       # never offload, shrink context instead
-CONTEXT_PROBE=0 CTX_SIZE=131072 bash LM_with_MCP_170tools.sh   # exactly this context, no probing
+CTX_SIZE=256k bash LM_with_MCP_170tools.sh                 # no menu: 256k, offload if needed
+CTX_SIZE=max bash LM_with_MCP_170tools.sh                  # whatever the model was trained for
+OFFLOAD=gpu bash LM_with_MCP_170tools.sh                   # never offload, shrink context instead
+CTX_SIZE=131072 CTX_FALLBACK=0 bash LM_with_MCP_170tools.sh  # exactly this context or fail
+vanguard-ctl ctx 64k                                       # later, without reinstalling
 ```
 
 ## Running the 170-tool server on its own
@@ -218,7 +254,7 @@ The suite starts every MCP server as a real stdio process, checks that each tool
 
 ## Using it
 
-- **WebUI:** `http://<server-ip>:10100`. Open *Settings → API Key* and paste the key printed at the end of the install (also stored in `/workspace/vanguard_config/api_key`).
+- **WebUI:** `http://<server-ip>:10100` (on vast.ai use the external port mapped to 10100, shown under the instance's IP/port button). Open *Settings → API Key* and paste the key from `vanguard-ctl key` (also stored in `/workspace/vanguard_config/api_key`; the install summary shows only its first characters, `SHOW_API_KEY=1` prints it whole).
 - **API:** OpenAI-compatible, send `Authorization: Bearer <key>`.
 
 ```bash
@@ -234,7 +270,7 @@ source /workspace/vanguard.env
 vanguard doctor      # check everything
 vanguard chat        # interactive autonomous agent
 vanguard run "task" --json
-/workspace/vanguard_status.sh
+vanguard-ctl status
 ```
 
 ## Security
@@ -253,14 +289,19 @@ The model can run shell commands and edit files on the server. Treat it like giv
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLAMA_PORT` | `10100` | WebUI / API port |
-| `CTX_SIZE` / `MAX_CONTEXT` | `262144` | target context window (capped at the model's trained context) |
+| `CTX_SIZE` | menu, `262144` | context window: tokens, `128k` or `max` (capped at the model's trained context); skips the menu |
+| `CTX_FALLBACK` | `1` | try smaller contexts if the chosen one does not fit even with offload |
+| `LLAMA_UPDATE` | ask, `0` | `1` = pull and rebuild llama.cpp on this run |
+| `LLAMA_TEMP` | `0.7` | sampling temperature (`TEMP` is ignored when it is a path such as `/tmp`) |
+| `SHOW_API_KEY` | `0` | `1` = print the whole API key in the install summary |
 | `OFFLOAD` | `auto` | `auto` = keep the context and offload KV/layers to RAM if VRAM is short; `gpu` = shrink context instead |
 | `MIN_CONTEXT` | `16384` | smallest context the probe will accept |
 | `HEALTH_WAIT` | `900` | seconds to wait for llama-server to load before trying the next strategy |
 | `KV_TYPE` | `q4_0` | KV-cache quantisation |
 | `GPU_LAYERS` | `99` | layers on the GPU for the `gpu` / `kv-ram` strategies |
 | `CUDA_ARCH` | `86` | CUDA architecture for the build |
-| `WATCHDOG_ENABLED` | `1` | auto-restart crashed services |
+| `WATCHDOG_ENABLED` | `1` | auto-restart crashed services, including a crashed llama-server |
+| `WATCHDOG_MAX_RESTARTS` | `3` | llama-server restarts in a row before the watchdog gives up |
 
 Logs: `/workspace/logs/` (llama-server, control, mission, watchdog).
 

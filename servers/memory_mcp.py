@@ -203,7 +203,7 @@ def index_memory(path: str = "", text: str = "", tags: str = "", title: str = ""
     Files over ~2 MB are indexed in the background by default; poll memory_index_status."""
     _ensure_dirs()
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    indexed_sources, total_chunks, skipped = [], 0, []
+    indexed_sources, total_chunks = [], 0
     meta = _load_json(META_FILE, {"sources": {}})
     if text.strip():
         from llama_index.core import Document

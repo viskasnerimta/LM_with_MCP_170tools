@@ -24,6 +24,7 @@ MAP = {
     "AGENT_PY": "agent/vanguard_agent.py", "LOCAL_MCP_PY": "servers/local_mcp.py",
     "TOOL_RULES": "config/VANGUARD_TOOL_RULES.txt", "SYSTEM_PROMPT": "config/system_prompt.md",
     "WATCHDOG_SCRIPT": "scripts/vanguard_watchdog.sh", "STATUS_SCRIPT": "scripts/vanguard_status.sh",
+    "VANGUARD_CTL": "scripts/vanguard_ctl.sh",
 }
 HEREDOC = re.compile(r"^(cat > \"[^\"]+\" <<'(\w+)'\n)(.*?)(\n\2)$", re.M | re.S)
 
