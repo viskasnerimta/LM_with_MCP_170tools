@@ -14,6 +14,16 @@ One-shot installer that turns a fresh GPU server (tested on vast.ai, Ubuntu + CU
 
 Everything lives under `/workspace`.
 
+## Screenshots
+
+| WebUI chat using MCP tools | MCP servers in the WebUI |
+|---|---|
+| ![WebUI chat with tool calls](docs/screenshots/webui-chat-tools.png) | ![MCP servers toggles](docs/screenshots/webui-mcp-servers.png) |
+
+Installer output: 256k context did not fit in VRAM, so it switched to `--fit` offload and kept 262,144 tokens:
+
+![Context probe with offload](docs/screenshots/context-probe-256k.png)
+
 ## Capabilities (all tools)
 
 Every tool below is exposed to **both** the llama.cpp WebUI and the `vanguard` CLI agent.
@@ -136,6 +146,18 @@ bash LM_with_MCP_170tools.sh
 - `MODEL_ALIAS` (optional): the model name shown in the WebUI/API; defaults to the file name
 
 Tip: if the model's own chat template handles tool calls badly, try `VANGUARD_CHAT_TEMPLATE=tool` (uses a tool-aware Hermes template).
+
+## How many tools the WebUI shows
+
+The CLI agent gets every server. The WebUI gets a **lean** set by default: `search`, `git` and `workspace` are left out because their tools duplicate `web_*` and the mega server's `git_*` / `fs_*`. That is ~275 tools instead of ~296, and fewer tool schemas sent with every request (each schema costs context; ~296 tools is about 20k tokens per turn).
+
+```bash
+WEBUI_MCP_SERVERS=all  bash LM_with_MCP_170tools.sh                     # everything
+WEBUI_MCP_EXCLUDE=browser,local bash LM_with_MCP_170tools.sh            # lean + drop more
+WEBUI_MCP_SERVERS=mega,web,rag,memory,code bash LM_with_MCP_170tools.sh # exactly these
+```
+
+You can also switch servers on and off in the WebUI under **+ → MCP Servers**.
 
 ## Long context (up to 256k) and offloading
 

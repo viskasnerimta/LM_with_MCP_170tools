@@ -5395,9 +5395,14 @@ log "Writing curated WebUI MCP config (fewer tools, less context tax)..."
 MCP_CONFIG="$MCP_CONFIG" WEBUI_MCP_CONFIG="$WEBUI_MCP_CONFIG" "$PYTHON" - <<'PY_WEBUI_MCP'
 import json, os, sys
 src = json.load(open(os.environ["MCP_CONFIG"]))
-mode = os.environ.get("WEBUI_MCP_SERVERS", "all").strip().lower()
-if mode in ("all", "", "*"):
+mode = os.environ.get("WEBUI_MCP_SERVERS", "lean").strip().lower()
+# Servers whose tools are already covered by the 170-tool mega server or another server.
+DUPLICATES = {"search", "git", "workspace"}   # search ~ web, git/workspace ~ mega_git_*/mega_fs_*
+if mode in ("all", "*"):
     out = src
+elif mode in ("lean", ""):
+    drop = DUPLICATES | {x.strip() for x in os.environ.get("WEBUI_MCP_EXCLUDE", "").split(",") if x.strip()}
+    out = {"mcpServers": {k: v for k, v in src["mcpServers"].items() if k not in drop}}
 elif mode == "curated":
     KEEP = {"search", "rag", "memory", "code", "util", "local", "web", "docs", "data", "verify"}
     out = {"mcpServers": {k: v for k, v in src["mcpServers"].items() if k in KEEP}}
@@ -5670,6 +5675,8 @@ if [[ -n "${VANGUARD_API_KEY:-}" ]] && supports_flag --api-key; then LLAMA_CMD+=
 if command -v fuser >/dev/null 2>&1; then fuser -k "${LLAMA_PORT}/tcp" 2>/dev/null || true; sleep 1; fi
 
 # ---- model metadata (trained context, layer count) from the GGUF header ----
+PYTHONPATH="${LLAMA_DIR:-/workspace/llama.cpp}/gguf-py:${PYTHONPATH:-}" "$PYTHON" -c 'import gguf' >/dev/null 2>&1 \
+    || "$PYTHON" -m pip install -q gguf >/dev/null 2>&1 || true
 MODEL_CTX_TRAIN=0; MODEL_LAYERS=0
 read -r MODEL_CTX_TRAIN MODEL_LAYERS < <(PYTHONPATH="${LLAMA_DIR:-/workspace/llama.cpp}/gguf-py:${PYTHONPATH:-}" "$PYTHON" - "$MODEL_FILE" <<'PY_GGUF' 2>/dev/null || echo "0 0"
 import sys
@@ -5935,7 +5942,7 @@ v7.0 reliability/performance upgrades applied:
   * The system prompt carries a canonical few-shot tool-call block.
   * llama-server is started with --tool-grammar when supported.
   * Native llama.cpp MCP config is used directly; no custom WebUI MCP bridge is required.
-  * A 170-tool stdlib MCP server is exposed as the `mega_*` namespace.
+  * A 170-tool stdlib MCP server is exposed as the 'mega_*' namespace.
   * Tool-registry validation fails installation if fewer than 100 tools are exposed.
   * Context probing automatically falls back until llama-server is healthy.
 
