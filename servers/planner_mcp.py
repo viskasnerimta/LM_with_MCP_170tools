@@ -12,7 +12,7 @@ def plan_call(prompt, tokens=5000):
                           "temperature":0.1,"max_tokens":tokens,"stream":False},timeout=900)
     r.raise_for_status()
     return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content","")
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def create_plan(goal: str, context: str = "", max_steps: int = 12) -> str:
     n=max(2,min(int(max_steps),20))
     schema='{"mission_goal":"...","steps":[{"id":"s1","title":"...","task":"...","profile":"research|deep_research|coder|browser|data|ops|critic|readonly","depends_on":[],"priority":50,"verification":"..."}]}'

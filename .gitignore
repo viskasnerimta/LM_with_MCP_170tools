@@ -1,4 +1,4 @@
-.env
-*.gguf
-vanguard_secrets.env
-api_key
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/

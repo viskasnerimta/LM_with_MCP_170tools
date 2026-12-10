@@ -9,7 +9,7 @@ def path(s,must=True):
     if must and not p.exists():raise FileNotFoundError(p)
     return p
 def clip(s,n=50000):return s if len(s)<=n else s[:n]+f"\n...[{len(s)-n} chars omitted]"
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def inspect_document(pathname:str,max_chars:int=50000)->str:
     """Extract text/metadata from PDF, DOCX, PPTX, XLSX, CSV/JSON/text files."""
     p=path(pathname); e=p.suffix.lower()
@@ -31,17 +31,17 @@ def inspect_document(pathname:str,max_chars:int=50000)->str:
                 out.append("\t".join("" if v is None else str(v) for v in row))
         return clip("\n".join(out),max_chars)
     return clip(p.read_text(encoding="utf-8",errors="replace"),max_chars)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def pdf_page_text(pathname:str,start_page:int=1,end_page:int=1)->str:
     import fitz; d=fitz.open(path(pathname)); a=max(1,int(start_page)); b=min(len(d),int(end_page))
     return "\n\n".join(f"PAGE {i}\n{d[i-1].get_text()}" for i in range(a,b+1))
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def pdf_render_page(pathname:str,page:int=1,out_path:str="")->str:
     import fitz
     p=path(pathname); d=fitz.open(p); pg=d[int(page)-1]; pix=pg.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False)
     out=path(out_path or f"/workspace/media/pdf/{p.stem}-p{page}.png",False); out.parent.mkdir(parents=True,exist_ok=True)
     pix.save(out); return str(out)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def archive_extract(pathname:str,destination:str="/workspace/extracted")->str:
     p=path(pathname); dst=path(destination,False); dst.mkdir(parents=True,exist_ok=True)
     def safe(base,name):
@@ -64,7 +64,7 @@ def archive_extract(pathname:str,destination:str="/workspace/extracted")->str:
                 if src:
                     with open(t,"wb") as out: out.write(src.read())
     return str(dst)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def image_ocr(pathname:str,language:str="eng",timeout:int=60)->str:
     import subprocess
     r=subprocess.run(["tesseract",str(path(pathname)),"stdout","-l",language],capture_output=True,text=True,

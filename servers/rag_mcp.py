@@ -125,7 +125,7 @@ def _pool_size(top_k, mode):
     if mode == "merged":   return max(top_k * 10, 100)
     return max(top_k * 10, 60)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_search(query: str, top_k: int = 20, mode: str = "snippets",
                max_chars: int = 2400, expand: bool = True,
                dedup_across_sources: bool = True,
@@ -214,7 +214,7 @@ def rag_search(query: str, top_k: int = 20, mode: str = "snippets",
 
     return f"ERROR: unknown mode '{mode}' (use snippets|merged|files|chunks)."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_query(query: str, top_k: int = 20, mode: str = "snippets",
               max_chars: int = 2400, overlap: float = 0.85,
               source_filter: str = "") -> str:
@@ -222,7 +222,7 @@ def rag_query(query: str, top_k: int = 20, mode: str = "snippets",
     return rag_search(query=query, top_k=top_k, mode=mode, max_chars=max_chars,
                       overlap=overlap, source_filter=source_filter)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_sources(limit: int = 200, pattern: str = "") -> str:
     """List unique source files indexed in the store RAG reads."""
     store = get_store()
@@ -252,7 +252,7 @@ def rag_sources(limit: int = 200, pattern: str = "") -> str:
               f"(pattern={pattern or '*'}); total rows: {total}\n")
     return header + "\n".join(items) if items else header + "(no matches)"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_stats() -> str:
     store = get_store()
     name = store._collection.name

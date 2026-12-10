@@ -5,9 +5,12 @@
 One-shot installer that turns a fresh GPU server (tested on vast.ai, Ubuntu + CUDA) into a self-hosted LLM workstation:
 
 - **llama.cpp** built from source with CUDA, serving any GGUF model through the built-in **WebUI** and an **OpenAI-compatible API**
-- **Native MCP support**: 19 MCP servers, including a dependency-light "mega" server with **170 tools** (files, shell, git, web search, scraping, RAG, memory, code sandbox, browser control and more)
+- **Native MCP support**: 19 MCP servers with **255+ tools** in total: a stdlib-only "mega" server with **170 tools** (files, shell, git, web, data, Docker, llama.cpp control) plus 18 specialised servers with ~85 more (RAG, memory, code sandbox, browser control, missions…)
+- **Every tool declares MCP annotations** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so clients can ask before anything destructive
+- **Up to 256k context** with automatic KV-cache / layer offloading to system RAM when VRAM is not enough
 - **`vanguard` CLI**: a multi-step autonomous agent that uses the same tools as the WebUI
-- **Self-healing**: watchdog, health checks, automatic context-size probing, tool-call schema hardening and auto-correction
+- **Self-healing**: watchdog, health checks, automatic context + offload probing, tool-call schema hardening and auto-correction
+- **Tested**: pytest suite that starts every server over real MCP stdio and calls its tools (runs in GitHub Actions)
 
 Everything lives under `/workspace`.
 
@@ -63,7 +66,7 @@ Every tool below is exposed to **both** the llama.cpp WebUI and the `vanguard` C
 - **Missions:** `orchestrator_mission_start` splits a goal into steps, runs up to `MAX_WORKERS` workers, checkpoints, retries (`MISSION_MAX_ATTEMPTS`) and verifies results (`AUTO_VERIFY`).
 - **Memory:** automatic memory of important facts (`AUTO_MEMORY`) and a RAG store in `/workspace/rag_storage`.
 - **Tool-call reliability:** hardened JSON schemas, argument coercion, instructive validation errors, automatic corrective turns, few-shot tool-call examples, `--tool-grammar` when supported.
-- **Self-healing:** watchdog restarts crashed services, context size is probed down automatically until the model fits, `vanguard doctor` / `vanguard selftest` for diagnostics.
+- **Self-healing:** watchdog restarts crashed services, the server keeps the largest context that fits (offloading to RAM if needed), `vanguard doctor` / `vanguard selftest` for diagnostics.
 - **Plan mode:** the agent can be restricted to read-only planning; shell and background jobs are blocked in that mode.
 
 ## Repository layout
@@ -76,8 +79,11 @@ Every tool below is exposed to **both** the llama.cpp WebUI and the `vanguard` C
 | `config/` | System prompt and tool rules given to the model |
 | `scripts/` | Watchdog and status helper scripts |
 | `requirements.txt` | Python packages the servers use (installed automatically by the installer) |
+| `tests/` | pytest suite: starts each MCP server over stdio, checks annotations and calls tools |
+| `scripts/sync_sources.py` | keeps the readable files and the installer identical (`--check` / `--write`) |
+| `Dockerfile`, `smithery.yaml`, `pyproject.toml` | run the 170-tool mega server on its own, without a GPU |
 
-The files in `servers/`, `agent/`, `config/` and `scripts/` are extracted verbatim from the installer so the code can be read and reviewed without digging through a 5,600-line shell script. If you change the installer, re-extract them.
+The files in `servers/`, `agent/`, `config/` and `scripts/` are byte-identical to what the installer writes, so the code can be read and reviewed without digging through a 5,800-line shell script. Edit the readable file, then run `python3 scripts/sync_sources.py --write`; the test suite fails if the two drift apart.
 
 ## Requirements
 
@@ -85,7 +91,7 @@ The files in `servers/`, `agent/`, `config/` and `scripts/` are extracted verbat
 |---|---|
 | Linux GPU server with CUDA | NVIDIA GPU; `CUDA_ARCH` defaults to `86` (RTX 30xx / A-series), set e.g. `89` for RTX 40xx, `120` for RTX 50xx |
 | Disk | model size + ~15 GB for builds and tools |
-| VRAM | roughly the GGUF file size + a few GB for context |
+| VRAM | roughly the GGUF file size + a few GB for context; with `OFFLOAD=auto` the rest of a long context goes to system RAM |
 | `SERPER_API_KEY` | required, for the web-search tools ([serper.dev](https://serper.dev)) |
 | `HF_TOKEN` | optional, only for gated or private Hugging Face repos |
 | `VANGUARD_API_KEY` | optional; if empty, a random key is generated for you |
@@ -131,6 +137,51 @@ bash LM_with_MCP_170tools.sh
 
 Tip: if the model's own chat template handles tool calls badly, try `VANGUARD_CHAT_TEMPLATE=tool` (uses a tool-aware Hermes template).
 
+## Long context (up to 256k) and offloading
+
+By default the installer asks llama-server for **262,144 tokens** (capped at what the model was trained for, read from the GGUF header). For each context size it tries, fastest first:
+
+1. `gpu`: everything in VRAM
+2. `fit`: llama.cpp `--fit on` decides how many layers stay on the GPU (newer llama.cpp builds)
+3. `kv-ram`: all layers on the GPU, KV cache in system RAM (`--no-kv-offload`)
+4. `ngl:N`: only part of the layers on the GPU, the rest in system RAM
+
+Only if every strategy fails does it step down to a smaller context. The chosen command is saved to `/workspace/run/llama-server.cmd`. Example: Gemma 4 31B Q4_K_M (~19 GB) on a 24 GB RTX 3090 cannot hold a 256k KV cache in VRAM, so the probe moves the KV cache or some layers to system RAM and keeps the full context. Generation is slower than all-in-VRAM; leave enough system RAM (64 GB+ recommended for 256k).
+
+```bash
+MAX_CONTEXT=262144 OFFLOAD=auto bash LM_with_MCP_170tools.sh   # default: keep 256k, offload if needed
+OFFLOAD=gpu bash LM_with_MCP_170tools.sh                       # never offload, shrink context instead
+CONTEXT_PROBE=0 CTX_SIZE=131072 bash LM_with_MCP_170tools.sh   # exactly this context, no probing
+```
+
+## Running the 170-tool server on its own
+
+The mega server is pure Python standard library and speaks MCP over stdio, so it runs anywhere (no GPU, no llama.cpp):
+
+```bash
+python3 servers/mega_mcp.py                                   # from a clone
+uvx --from git+https://github.com/viskasnerimta/LM_with_MCP_170tools vanguard-mega-mcp
+docker build -t vanguard-mega-mcp . && docker run -i --rm -v "$PWD:/workspace" vanguard-mega-mcp
+```
+
+Claude Desktop / any MCP client:
+
+```json
+{ "mcpServers": { "vanguard-mega": { "command": "python3", "args": ["/path/to/servers/mega_mcp.py"],
+                                     "env": { "VANGUARD_ROOT": "/path/to/a/workspace" } } } }
+```
+
+File tools are confined to `VANGUARD_ROOT` (default `/workspace`, or `~/.vanguard/workspace` if `/workspace` is not writable).
+
+## Tests
+
+```bash
+pip install pytest fastmcp requests pyyaml psutil
+pytest -q
+```
+
+The suite starts every MCP server as a real stdio process, checks that each tool declares all four annotation hints, that dangerous tools (`run_python`, `fs_delete`, `py_run`, `verify_command`, …) are marked destructive, runs file/text/sqlite round-trips through the mega server, calls every tool with missing arguments to make sure it fails cleanly, and checks that the readable sources match the installer. Servers whose optional dependencies are missing are skipped.
+
 ## Using it
 
 - **WebUI:** `http://<server-ip>:10100`. Open *Settings → API Key* and paste the key printed at the end of the install (also stored in `/workspace/vanguard_config/api_key`).
@@ -157,6 +208,8 @@ vanguard run "task" --json
 The model can run shell commands and edit files on the server. Treat it like giving someone a terminal:
 
 - The server listens on `0.0.0.0:10100` and **always requires an API key**. Keep the key private.
+- `VANGUARD_API_KEY` is that llama-server key. The agent, planner and mission supervisor read it from the environment only to call **your own** llama-server on `127.0.0.1`; it is never sent anywhere else, and the agent asks for approval before shell commands that touch it (unless you run it in `yolo` mode). Environment tools redact variables whose name contains `KEY`, `TOKEN`, `SECRET` or `PASSWORD`.
+- Every tool carries MCP annotations; tools that write, delete or run code have `destructiveHint: true`, so MCP clients that honour hints will ask before running them.
 - Use a dedicated, disposable machine. Do not put personal credentials on it.
 - The control plane (`:8788`) and mission supervisor (`:8790`) listen on `127.0.0.1` only.
 - Option 1 in the menu is an *abliterated* (safety-tuning removed) model. Pick a standard instruct model if you don't specifically need that.
@@ -166,9 +219,12 @@ The model can run shell commands and edit files on the server. Treat it like giv
 | Variable | Default | Meaning |
 |---|---|---|
 | `LLAMA_PORT` | `10100` | WebUI / API port |
-| `CTX_SIZE` / `MAX_CONTEXT` | `131072` | context window (auto-probed down if it doesn't fit) |
+| `CTX_SIZE` / `MAX_CONTEXT` | `262144` | target context window (capped at the model's trained context) |
+| `OFFLOAD` | `auto` | `auto` = keep the context and offload KV/layers to RAM if VRAM is short; `gpu` = shrink context instead |
+| `MIN_CONTEXT` | `16384` | smallest context the probe will accept |
+| `HEALTH_WAIT` | `900` | seconds to wait for llama-server to load before trying the next strategy |
 | `KV_TYPE` | `q4_0` | KV-cache quantisation |
-| `GPU_LAYERS` | `99` | layers offloaded to GPU |
+| `GPU_LAYERS` | `99` | layers on the GPU for the `gpu` / `kv-ram` strategies |
 | `CUDA_ARCH` | `86` | CUDA architecture for the build |
 | `WATCHDOG_ENABLED` | `1` | auto-restart crashed services |
 

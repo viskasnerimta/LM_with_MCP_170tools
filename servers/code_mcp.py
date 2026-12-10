@@ -21,7 +21,7 @@ def _clip(t):
     t = t or ""
     return t if len(t) <= MAX_OUTPUT else t[:MAX_OUTPUT] + f"\n...[+{len(t)-MAX_OUTPUT} chars omitted]"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def run_python(code: str, timeout: int = 60) -> str:
     """Run Python code in an isolated sandbox subprocess. State does not persist between calls."""
     SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
@@ -42,7 +42,7 @@ def run_python(code: str, timeout: int = 60) -> str:
         try: os.remove(path)
         except OSError: pass
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def install_package(package: str) -> str:
     """Install a Python package (pip) into the sandbox's own environment."""
     if any(c in package for c in (";","|","&","$","`","\n")): return "ERROR: shell metacharacters refused."

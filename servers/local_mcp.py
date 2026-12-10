@@ -47,7 +47,11 @@ for tool in tb.tools.values():
             _params.append(inspect.Parameter(_k, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Optional[_t]))
     fn.__signature__ = inspect.Signature(_params)
     fn.__annotations__ = {p.name: p.annotation for p in _params}
-    mcp.tool(fn)
+    # Explicit MCP tool annotations derived from the agent's own mutating flag.
+    _ro = not tool.mutating
+    _ann = {"readOnlyHint": _ro, "destructiveHint": not _ro,
+            "idempotentHint": _ro, "openWorldHint": tool.name in ("bash", "bg")}
+    mcp.tool(fn, annotations=_ann)
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")

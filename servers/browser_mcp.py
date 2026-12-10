@@ -9,6 +9,26 @@ def call(action,**kwargs):
                     timeout=rpc_timeout)
     r.raise_for_status(); d=r.json(); return d.get("result",d)
 
+BROWSER_ANNOTATIONS = {
+    "browser_open": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_goto": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_click": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_type": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_upload": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_select": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_wait_for": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_press": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_scroll": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_text": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_html": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_links": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_screenshot": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_pdf": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_download": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_close": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "browser_evaluate": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+}
+
 for _n,_a,_kw in [
     ("browser_open",    "open",   {"url":"url","page_id":"page_id","wait_until":"wait_until","timeout":"timeout"}),
     ("browser_goto",    "goto",   {"url":"url","page_id":"page_id","timeout":"timeout"}),
@@ -42,9 +62,9 @@ for _n,_a,_kw in [
             for a in params])
         f.__annotations__ = {a: Optional[_types.get(a, str)] for a in params}
         return f
-    mcp.tool(mk())
+    mcp.tool(mk(), annotations=BROWSER_ANNOTATIONS[_n])
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def browser_list_pages()->str:return json.dumps(call("list_pages"),ensure_ascii=False)
 
 if __name__=="__main__": mcp.run(transport="stdio")

@@ -20,7 +20,7 @@ def serper(ep,q,n=10):
     r=requests.post("https://google.serper.dev/"+ep, headers={"X-API-KEY":key,"Content-Type":"application/json"},
                     json={"q":q,"num":max(1,min(int(n),20))}, timeout=30); r.raise_for_status(); return r.json()
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_search(query:str,num_results:int=10)->str:
     """High-quality web search with Serper and DuckDuckGo fallback."""
     d=serper("search",query,num_results)
@@ -34,21 +34,21 @@ def web_search(query:str,num_results:int=10)->str:
                            for i,r in enumerate(rows,1)) or "No results."
     return "No web search backend available."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_news(query:str,num_results:int=10)->str:
     d=serper("news",query,num_results)
     if not d: return "No news backend available."
     return "\n\n".join(f"{i}. {x.get('title','')}\nDate: {x.get('date','')}\nURL: {x.get('link','')}"
                        for i,x in enumerate(d.get('news',[]),1)) or "No news results."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_fetch(url:str,timeout:int=30)->str:
     """Fetch a real web page; returns URL, final URL, content type and clipped body."""
     r=requests.get(url,headers={"User-Agent":"Vanguard/4.0"}, timeout=max(5,min(int(timeout),60)), allow_redirects=True)
     body=r.text or ""
     return f"status: {r.status_code}\nfinal_url: {r.url}\ncontent_type: {r.headers.get('content-type','')}\n\n{body[:MAX]}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_extract(url:str,timeout:int=30)->str:
     """Fetch and extract the main human-readable article/page content."""
     r=requests.get(url,headers={"User-Agent":"Mozilla/5.0 Vanguard"}, timeout=max(5,min(int(timeout),60)))
@@ -61,7 +61,7 @@ def web_extract(url:str,timeout:int=30)->str:
     text=re.sub(r"\n{3,}","\n\n",text or "")
     return f"URL: {r.url}\n\n{text[:MAX]}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def deep_research_bundle(query:str,num_sources:int=8,max_chars_per_source:int=7000)->str:
     """Search, fetch and extract multiple sources in parallel; returns an evidence bundle."""
     d=serper("search",query,max(4,min(int(num_sources),12)))

@@ -1,0 +1,15 @@
+# Lets MCP registries/inspectors start the 170-tool mega server over stdio.
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      workspace:
+        type: string
+        description: Directory the file tools may read and write.
+        default: /workspace
+  commandFunction: |-
+    (config) => ({ command: 'python', args: ['servers/mega_mcp.py'], env: { VANGUARD_ROOT: config.workspace || '/workspace' } })
+build:
+  dockerfile: Dockerfile
+  dockerBuildPath: .

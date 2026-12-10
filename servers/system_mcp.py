@@ -1,7 +1,7 @@
 import os, json, platform, subprocess, time
 from fastmcp import FastMCP
 mcp=FastMCP("system")
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def system_info()->str:
     """Return platform, CPU/RAM/disk and visible NVIDIA GPU state."""
     out={"platform":platform.platform(),"python":platform.python_version(),"cpu":os.cpu_count()}
@@ -16,7 +16,7 @@ def system_info()->str:
         out["gpus"]=[x.strip() for x in r.stdout.splitlines() if x.strip()]
     except Exception as e: out["gpus_error"]=str(e)
     return json.dumps(out,ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def process_list(pattern:str="",limit:int=100)->str:
     """List processes, optionally filtered by a case-insensitive substring."""
     import psutil
@@ -30,7 +30,7 @@ def process_list(pattern:str="",limit:int=100)->str:
         except Exception: pass
         if len(rows)>=max(1,min(int(limit),500)): break
     return json.dumps(rows,ensure_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def service_status()->str:
     """Check Vanguard processes and local health endpoints."""
     import requests
@@ -48,7 +48,7 @@ def service_status()->str:
             r=requests.get(u,timeout=5); out[k]={"status":r.status_code,"body":r.text[:2000]}
         except Exception as e: out[k]={"error":str(e)}
     return json.dumps(out,ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def sleep_seconds(seconds:float=1.0)->str:
     """Sleep briefly for external processes to settle."""
     n=max(0,min(float(seconds),60)); time.sleep(n); return f"slept {n:.2f}s"

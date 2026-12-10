@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lm-with-mcp-170tools"
+version = "1.0.0"
+description = "Self-hosted llama.cpp workstation with 19 MCP servers, including a 170-tool stdlib-only MCP server"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+servers = ["fastmcp", "requests", "pyyaml", "psutil"]
+dev = ["pytest", "fastmcp", "requests", "pyyaml", "psutil"]
+
+[project.scripts]
+vanguard-mega-mcp = "servers.mega_mcp:main"
+
+[project.urls]
+Repository = "https://github.com/viskasnerimta/LM_with_MCP_170tools"
+
+[tool.setuptools]
+packages = ["servers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

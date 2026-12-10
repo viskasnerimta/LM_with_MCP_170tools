@@ -249,8 +249,13 @@ LOCAL_VENV="${LOCAL_MCP_DIR}/venv"
 MCP_CONFIG="${CONFIG_DIR}/mcp-servers.json"
 
 LLAMA_PORT="${LLAMA_PORT:-10100}"
-CTX_SIZE="${CTX_SIZE:-131072}"
-MAX_CONTEXT="${MAX_CONTEXT:-131072}"
+CTX_SIZE="${CTX_SIZE:-262144}"
+MAX_CONTEXT="${MAX_CONTEXT:-262144}"
+# OFFLOAD: auto = if the full context does not fit in VRAM, keep the context and move the
+#          KV cache and/or layers to system RAM; gpu = never offload (shrink context instead)
+OFFLOAD="${OFFLOAD:-auto}"
+MIN_CONTEXT="${MIN_CONTEXT:-16384}"
+HEALTH_WAIT="${HEALTH_WAIT:-900}"
 CONTEXT_PROBE="${CONTEXT_PROBE:-1}"
 GPU_LAYERS="${GPU_LAYERS:-99}"
 PARALLEL="${PARALLEL:-1}"
@@ -495,7 +500,7 @@ def call_serper(url, query, num_results):
                       json={"q": query, "num": n}, timeout=30)
     r.raise_for_status(); return r.json()
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_search(query: str, num_results: int = 10) -> str:
     """Search the web. query is a literal human-readable search string."""
     data = call_serper(SEARCH_URL, query, num_results); lines = []
@@ -507,7 +512,7 @@ def web_search(query: str, num_results: int = 10) -> str:
         lines.append(f"{i}. {item.get('title','')}\nURL: {item.get('link','')}\nSnippet: {item.get('snippet','')}\n")
     return "\n".join(lines) if lines else "No web results found."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_news(query: str, num_results: int = 10) -> str:
     """Search current news. query is a literal human-readable search string."""
     data = call_serper(NEWS_URL, query, num_results); lines = []
@@ -657,7 +662,7 @@ def _pool_size(top_k, mode):
     if mode == "merged":   return max(top_k * 10, 100)
     return max(top_k * 10, 60)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_search(query: str, top_k: int = 20, mode: str = "snippets",
                max_chars: int = 2400, expand: bool = True,
                dedup_across_sources: bool = True,
@@ -746,7 +751,7 @@ def rag_search(query: str, top_k: int = 20, mode: str = "snippets",
 
     return f"ERROR: unknown mode '{mode}' (use snippets|merged|files|chunks)."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_query(query: str, top_k: int = 20, mode: str = "snippets",
               max_chars: int = 2400, overlap: float = 0.85,
               source_filter: str = "") -> str:
@@ -754,7 +759,7 @@ def rag_query(query: str, top_k: int = 20, mode: str = "snippets",
     return rag_search(query=query, top_k=top_k, mode=mode, max_chars=max_chars,
                       overlap=overlap, source_filter=source_filter)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_sources(limit: int = 200, pattern: str = "") -> str:
     """List unique source files indexed in the store RAG reads."""
     store = get_store()
@@ -784,7 +789,7 @@ def rag_sources(limit: int = 200, pattern: str = "") -> str:
               f"(pattern={pattern or '*'}); total rows: {total}\n")
     return header + "\n".join(items) if items else header + "(no matches)"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def rag_stats() -> str:
     store = get_store()
     name = store._collection.name
@@ -946,7 +951,7 @@ def _index_documents(docs):
     index.insert_nodes(nodes)
     return len(nodes), [n.node_id for n in nodes]
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def index_memory(path: str = "", text: str = "", tags: str = "", title: str = "",
                  reindex: bool = False, recursive: bool = True) -> str:
     """Index content into the workspace memory RAG (Chroma at /workspace/memory)."""
@@ -1004,7 +1009,7 @@ def index_memory(path: str = "", text: str = "", tags: str = "", title: str = ""
              f"Collection: {COLLECTION}", f"Storage: {STORE_DIR}"]
     return "\n".join(lines)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_search(query: str, top_k: int = 8, source_filter: str = "",
                   tags: str = "", min_score: float = 0.0) -> str:
     """Semantic search over the workspace memory RAG."""
@@ -1028,7 +1033,7 @@ def memory_search(query: str, top_k: int = 8, source_filter: str = "",
         if len(out) >= top_k: break
     return "\n".join(out) or "No relevant memory found."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_stats() -> str:
     """Return memory RAG collection size and storage path."""
     collection = _get_chroma()
@@ -1036,7 +1041,7 @@ def memory_stats() -> str:
             f"Vectors (chunks): {collection.count()}\n"
             f"Storage: {STORE_DIR}")
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_list(limit: int = 30, kind: str = "") -> str:
     """List indexed memory sources (most recently indexed first)."""
     meta = _load_json(META_FILE, {"sources": {}})
@@ -1048,7 +1053,7 @@ def memory_list(limit: int = 30, kind: str = "") -> str:
     return "\n".join(f"[{info.get('kind','?')}] {src}"
                      for _, src, info in items) or "No indexed sources."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def memory_delete(source: str = "", id: str = "") -> str:
     """Delete memory by source path/id prefix or by exact chunk id."""
     collection = _get_chroma()
@@ -1063,7 +1068,7 @@ def memory_delete(source: str = "", id: str = "") -> str:
         return f"Deleted {deleted} chunk(s)."
     return "ERROR: provide source= or id=."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def todo(action: str = "list", item: str = "", id: str = "", status: str = "") -> str:
     """Manage a persistent todo list. action: add | list | done | remove | clear_done."""
     items = _load_json(TODO_FILE, [])
@@ -1130,7 +1135,7 @@ def _clip(t):
     t = t or ""
     return t if len(t) <= MAX_OUTPUT else t[:MAX_OUTPUT] + f"\n...[+{len(t)-MAX_OUTPUT} chars omitted]"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def run_python(code: str, timeout: int = 60) -> str:
     """Run Python code in an isolated sandbox subprocess. State does not persist between calls."""
     SANDBOX_DIR.mkdir(parents=True, exist_ok=True)
@@ -1151,7 +1156,7 @@ def run_python(code: str, timeout: int = 60) -> str:
         try: os.remove(path)
         except OSError: pass
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def install_package(package: str) -> str:
     """Install a Python package (pip) into the sandbox's own environment."""
     if any(c in package for c in (";","|","&","$","`","\n")): return "ERROR: shell metacharacters refused."
@@ -1191,19 +1196,19 @@ def _eval(n):
     if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS: return _OPS[type(n.op)](_eval(n.operand))
     raise ValueError("disallowed syntax")
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def calculate(expression: str) -> str:
     """Evaluate a literal arithmetic expression (+ - * / // % ** and parentheses only)."""
     try: return str(_eval(ast.parse(expression, mode="eval").body))
     except Exception as e: return f"ERROR: {e}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def datetime_now(tz_offset_hours: float = 0.0) -> str:
     """Return the current date/time. tz_offset_hours shifts from UTC."""
     now = datetime.datetime.utcnow() + datetime.timedelta(hours=tz_offset_hours)
     return now.strftime("%Y-%m-%d %H:%M:%S") + f" (UTC{tz_offset_hours:+.1f})"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def http_request(url: str, method: str = "GET", headers: str = "", body: str = "", timeout: int = 20) -> str:
     """Make an HTTP request. headers is a JSON object string."""
     method = method.upper().strip()
@@ -1592,7 +1597,7 @@ def serper(ep,q,n=10):
     r=requests.post("https://google.serper.dev/"+ep, headers={"X-API-KEY":key,"Content-Type":"application/json"},
                     json={"q":q,"num":max(1,min(int(n),20))}, timeout=30); r.raise_for_status(); return r.json()
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_search(query:str,num_results:int=10)->str:
     """High-quality web search with Serper and DuckDuckGo fallback."""
     d=serper("search",query,num_results)
@@ -1606,21 +1611,21 @@ def web_search(query:str,num_results:int=10)->str:
                            for i,r in enumerate(rows,1)) or "No results."
     return "No web search backend available."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_news(query:str,num_results:int=10)->str:
     d=serper("news",query,num_results)
     if not d: return "No news backend available."
     return "\n\n".join(f"{i}. {x.get('title','')}\nDate: {x.get('date','')}\nURL: {x.get('link','')}"
                        for i,x in enumerate(d.get('news',[]),1)) or "No news results."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_fetch(url:str,timeout:int=30)->str:
     """Fetch a real web page; returns URL, final URL, content type and clipped body."""
     r=requests.get(url,headers={"User-Agent":"Vanguard/4.0"}, timeout=max(5,min(int(timeout),60)), allow_redirects=True)
     body=r.text or ""
     return f"status: {r.status_code}\nfinal_url: {r.url}\ncontent_type: {r.headers.get('content-type','')}\n\n{body[:MAX]}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_extract(url:str,timeout:int=30)->str:
     """Fetch and extract the main human-readable article/page content."""
     r=requests.get(url,headers={"User-Agent":"Mozilla/5.0 Vanguard"}, timeout=max(5,min(int(timeout),60)))
@@ -1633,7 +1638,7 @@ def web_extract(url:str,timeout:int=30)->str:
     text=re.sub(r"\n{3,}","\n\n",text or "")
     return f"URL: {r.url}\n\n{text[:MAX]}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def deep_research_bundle(query:str,num_sources:int=8,max_chars_per_source:int=7000)->str:
     """Search, fetch and extract multiple sources in parallel; returns an evidence bundle."""
     d=serper("search",query,max(4,min(int(num_sources),12)))
@@ -1665,6 +1670,26 @@ def call(action,**kwargs):
     r=requests.post(BASE+"/rpc",json={"tool":"browser","args":{"action":action,**kwargs}},
                     timeout=rpc_timeout)
     r.raise_for_status(); d=r.json(); return d.get("result",d)
+
+BROWSER_ANNOTATIONS = {
+    "browser_open": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_goto": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_click": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_type": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_upload": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_select": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_wait_for": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_press": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "browser_scroll": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    "browser_text": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_html": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_links": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "browser_screenshot": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_pdf": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_download": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "browser_close": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "browser_evaluate": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+}
 
 for _n,_a,_kw in [
     ("browser_open",    "open",   {"url":"url","page_id":"page_id","wait_until":"wait_until","timeout":"timeout"}),
@@ -1699,9 +1724,9 @@ for _n,_a,_kw in [
             for a in params])
         f.__annotations__ = {a: Optional[_types.get(a, str)] for a in params}
         return f
-    mcp.tool(mk())
+    mcp.tool(mk(), annotations=BROWSER_ANNOTATIONS[_n])
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def browser_list_pages()->str:return json.dumps(call("list_pages"),ensure_ascii=False)
 
 if __name__=="__main__": mcp.run(transport="stdio")
@@ -1717,43 +1742,43 @@ def call(tool,**kwargs):
     r=requests.post(BASE+"/rpc",json={"tool":tool,"args":kwargs},
                     timeout=max(15,min(int(kwargs.pop("rpc_timeout",600)),3600)))
     r.raise_for_status(); return json.dumps(r.json(),ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def task_create(task:str,title:str="",priority:int=50,parent_id:str="",depends_on:Optional[list]=None)->str:
     return call("task_create",task=task,title=title,priority=priority,parent_id=parent_id,depends_on=depends_on or [])
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def task_list(limit:int=100)->str:return call("task_list",limit=limit)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def task_get(id:str)->str:return call("task_get",id=id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def task_update(id:str,status:str="",title:str="",priority:Optional[int]=None,result:str="",error:str="")->str:
     x={"id":id}
     for k,v in (("status",status),("title",title),("result",result),("error",error),("priority",priority)):
         if v not in ("",None):x[k]=v
     return call("task_update",**x)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def task_run(task:str,max_steps:int=80)->str:return call("task_run",task=task,max_steps=max_steps)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def schedule_create(task:str,cron:str="",interval_seconds:int=0,at:Optional[float]=None,kind:str="agent",max_steps:int=80)->str:
     return call("schedule_create",task=task,cron=cron or None,interval_seconds=interval_seconds,at=at,kind=kind,max_steps=max_steps)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def schedule_list()->str:return call("schedule_list")
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def schedule_cancel(id:str)->str:return call("schedule_cancel",id=id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def artifact_register(path:str,kind:str="",meta:Optional[dict]=None)->str:
     return call("artifact_register",path=path,kind=kind,meta=meta or {})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def artifact_verify(path:str,sha256:str="")->str:return call("artifact_verify",path=path,sha256=sha256 or None)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def artifact_list(limit:int=100)->str:return call("artifact_list",limit=limit)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def knowledge_add(label:str,kind:str="entity",id:str="",props:Optional[dict]=None,src:str="",rel:str="",dst:str="",edge_props:Optional[dict]=None)->str:
     return call("knowledge_add",label=label,kind=kind,id=id or None,props=props or {},src=src,rel=rel,dst=dst,edge_props=edge_props or {})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def knowledge_query(query:str,limit:int=50)->str:return call("knowledge_query",query=query,limit=limit)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def notify(message:str,title:str="Vanguard")->str:return call("notify",message=message,title=title)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def control_health()->str:return call("health")
 if __name__=="__main__": mcp.run(transport="stdio")
 CONTROL_MCP_PY
@@ -1770,7 +1795,7 @@ def path(s,must=True):
     if must and not p.exists():raise FileNotFoundError(p)
     return p
 def clip(s,n=50000):return s if len(s)<=n else s[:n]+f"\n...[{len(s)-n} chars omitted]"
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def inspect_document(pathname:str,max_chars:int=50000)->str:
     """Extract text/metadata from PDF, DOCX, PPTX, XLSX, CSV/JSON/text files."""
     p=path(pathname); e=p.suffix.lower()
@@ -1792,17 +1817,17 @@ def inspect_document(pathname:str,max_chars:int=50000)->str:
                 out.append("\t".join("" if v is None else str(v) for v in row))
         return clip("\n".join(out),max_chars)
     return clip(p.read_text(encoding="utf-8",errors="replace"),max_chars)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def pdf_page_text(pathname:str,start_page:int=1,end_page:int=1)->str:
     import fitz; d=fitz.open(path(pathname)); a=max(1,int(start_page)); b=min(len(d),int(end_page))
     return "\n\n".join(f"PAGE {i}\n{d[i-1].get_text()}" for i in range(a,b+1))
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def pdf_render_page(pathname:str,page:int=1,out_path:str="")->str:
     import fitz
     p=path(pathname); d=fitz.open(p); pg=d[int(page)-1]; pix=pg.get_pixmap(matrix=fitz.Matrix(2,2),alpha=False)
     out=path(out_path or f"/workspace/media/pdf/{p.stem}-p{page}.png",False); out.parent.mkdir(parents=True,exist_ok=True)
     pix.save(out); return str(out)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def archive_extract(pathname:str,destination:str="/workspace/extracted")->str:
     p=path(pathname); dst=path(destination,False); dst.mkdir(parents=True,exist_ok=True)
     def safe(base,name):
@@ -1825,7 +1850,7 @@ def archive_extract(pathname:str,destination:str="/workspace/extracted")->str:
                 if src:
                     with open(t,"wb") as out: out.write(src.read())
     return str(dst)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def image_ocr(pathname:str,language:str="eng",timeout:int=60)->str:
     import subprocess
     r=subprocess.run(["tesseract",str(path(pathname)),"stdout","-l",language],capture_output=True,text=True,
@@ -1852,7 +1877,7 @@ def chk(sql):
     if not re.match(r"^(SELECT|WITH|DESCRIBE|SUMMARIZE|EXPLAIN)\b",s,re.I):raise ValueError("read-only SQL only")
     if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|COPY|ATTACH|INSTALL|LOAD|CALL)\b",s,re.I):raise ValueError("mutating blocked")
     return s
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_profile(pathname:str)->str:
     import duckdb
     p=path(pathname); con=duckdb.connect(); rel=source(p)
@@ -1860,7 +1885,7 @@ def data_profile(pathname:str)->str:
     sample=con.execute(f"SELECT * FROM {rel} LIMIT 10").fetchdf()
     return json.dumps({"file":str(p),"schema":[list(r) for r in rows],"sample":sample.to_dict(orient="records")},
                       default=str,ensure_ascii=False,indent=2)[:80000]
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_query(pathname:str,sql:str,limit:int=500)->str:
     import duckdb
     p=path(pathname); s=chk(sql); rel=source(p)
@@ -1868,7 +1893,7 @@ def data_query(pathname:str,sql:str,limit:int=500)->str:
     if not re.search(r"\bdata\b",q,re.I): q="SELECT * FROM data LIMIT 10"
     con=duckdb.connect(); con.execute("SET threads=4")
     return con.execute(q).fetchdf().head(max(1,min(int(limit),5000))).to_json(orient="records",force_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_sample(pathname:str,limit:int=50)->str:
     import duckdb
     p=path(pathname); con=duckdb.connect()
@@ -1888,25 +1913,25 @@ def run(args,path="/workspace",timeout=120):
     p=cwd(path); r=subprocess.run(["git","-C",str(p),*args],capture_output=True,text=True,
                                   timeout=max(1,min(int(timeout),900)))
     return f"exit={r.returncode}\nSTDOUT:\n{r.stdout[-60000:]}\nSTDERR:\n{r.stderr[-20000:]}"
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_status(path:str="/workspace")->str:return run(["status","--short","--branch"],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_diff(path:str="/workspace",cached:bool=False)->str:return run(["diff","--cached" if cached else "--"],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_log(path:str="/workspace",n:int=30)->str:return run(["log","--oneline","--decorate","-n",str(max(1,min(int(n),200)))],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_show(ref:str="HEAD",path:str="/workspace")->str:return run(["show","--stat","--oneline",ref],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_branches(path:str="/workspace")->str:return run(["branch","-a","-vv"],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def git_remotes(path:str="/workspace")->str:return run(["remote","-v"],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def git_checkout(branch:str,path:str="/workspace")->str:return run(["checkout",branch],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def git_branch_create(name:str,path:str="/workspace",start_point:str="HEAD")->str:return run(["switch","-c",name,start_point],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def git_commit(message:str,path:str="/workspace")->str:return run(["commit","-am",message],path)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def git_stash(action:str="push",path:str="/workspace")->str:return run(["stash",action],path)
 if __name__=="__main__": mcp.run(transport="stdio")
 GIT_MCP_PY
@@ -1925,23 +1950,23 @@ def sha(p):
     with p.open("rb") as f:
         for b in iter(lambda:f.read(1024*1024),b""): h.update(b)
     return h.hexdigest()
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def file_stat(path:str)->str:
     p=pth(path,True); st=p.stat()
     return str({"path":str(p),"type":"dir" if p.is_dir() else "file","size":st.st_size,"sha256":None if p.is_dir() else sha(p)})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def file_hash(path:str)->str:return sha(pth(path,True))
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def make_dir(path:str)->str:p=pth(path); p.mkdir(parents=True,exist_ok=True); return str(p)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def copy_file(src:str,dst:str)->str:
     s=pth(src,True); d=pth(dst); d.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(s,d); return str(d)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def move_file(src:str,dst:str)->str:
     s=pth(src,True); d=pth(dst); d.parent.mkdir(parents=True,exist_ok=True); shutil.move(s,d); return str(d)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def delete_path(path:str)->str:p=pth(path,True); (shutil.rmtree(p) if p.is_dir() else p.unlink()); return f"deleted {p}"
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def find_files(pattern:str,path:str="/workspace",limit:int=500)->str:
     root=pth(path,True); hits=[]
     for x in root.rglob("*"):
@@ -1949,7 +1974,7 @@ def find_files(pattern:str,path:str="/workspace",limit:int=500)->str:
         if any(q in x.parts for q in (".git","node_modules","venv",".venv","__pycache__","chroma")): continue
         if fnmatch.fnmatch(x.name,pattern) or fnmatch.fnmatch(str(x.relative_to(root)),pattern): hits.append(str(x))
     return "\n".join(hits)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def archive_create(path:str,archive_path:str,format:str="zip")->str:
     src=pth(path,True); out=pth(archive_path); out.parent.mkdir(parents=True,exist_ok=True)
     if format=="zip":
@@ -1970,24 +1995,24 @@ def digest(p):
     with p.open("rb") as f:
         for b in iter(lambda:f.read(1024*1024),b""): h.update(b)
     return h.hexdigest()
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def verify_file(path:str)->str:
     p=pth(path)
     return json.dumps({"exists":p.exists(),"is_file":p.is_file(),"size":p.stat().st_size if p.exists() else None,
                        "sha256":digest(p) if p.is_file() else None})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def verify_hash(path:str,sha256:str)->str:
     return json.dumps({"actual":digest(pth(path)),"expected":sha256,"matches":digest(pth(path)).lower()==sha256.lower()})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def verify_json(path:str)->str:
     p=pth(path); x=json.loads(p.read_text(encoding="utf-8"))
     return json.dumps({"valid":True,"type":type(x).__name__},ensure_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def verify_command(command:str,path:str="/workspace",timeout:int=120)->str:
     p=pth(path); r=subprocess.run(["bash","-lc",command],cwd=p,capture_output=True,text=True,
                                   timeout=max(1,min(int(timeout),900)))
     return f"exit={r.returncode}\nstdout:\n{r.stdout[-40000:]}\nstderr:\n{r.stderr[-20000:]}"
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def verify_url(url:str,timeout:int=20)->str:
     req=urllib.request.Request(url,headers={"User-Agent":"Vanguard verifier"})
     with urllib.request.urlopen(req,timeout=max(3,min(int(timeout),60))) as r:
@@ -1999,7 +2024,7 @@ cat > "$ADV_DIR/system_mcp.py" <<'SYSTEM_MCP_PY'
 import os, json, platform, subprocess, time
 from fastmcp import FastMCP
 mcp=FastMCP("system")
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def system_info()->str:
     """Return platform, CPU/RAM/disk and visible NVIDIA GPU state."""
     out={"platform":platform.platform(),"python":platform.python_version(),"cpu":os.cpu_count()}
@@ -2014,7 +2039,7 @@ def system_info()->str:
         out["gpus"]=[x.strip() for x in r.stdout.splitlines() if x.strip()]
     except Exception as e: out["gpus_error"]=str(e)
     return json.dumps(out,ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def process_list(pattern:str="",limit:int=100)->str:
     """List processes, optionally filtered by a case-insensitive substring."""
     import psutil
@@ -2028,7 +2053,7 @@ def process_list(pattern:str="",limit:int=100)->str:
         except Exception: pass
         if len(rows)>=max(1,min(int(limit),500)): break
     return json.dumps(rows,ensure_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def service_status()->str:
     """Check Vanguard processes and local health endpoints."""
     import requests
@@ -2046,7 +2071,7 @@ def service_status()->str:
             r=requests.get(u,timeout=5); out[k]={"status":r.status_code,"body":r.text[:2000]}
         except Exception as e: out[k]={"error":str(e)}
     return json.dumps(out,ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def sleep_seconds(seconds:float=1.0)->str:
     """Sleep briefly for external processes to settle."""
     n=max(0,min(float(seconds),60)); time.sleep(n); return f"slept {n:.2f}s"
@@ -2087,7 +2112,12 @@ import base64, csv, datetime as dt, difflib, fnmatch, gzip, hashlib, io, json, m
 import os, platform, re, shlex, shutil, socket, sqlite3, statistics, subprocess, sys, tarfile, tempfile, time, traceback, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
-ROOT = Path(os.environ.get("VANGUARD_ROOT", "/workspace")).resolve()
+def _default_root():
+    if os.environ.get("VANGUARD_ROOT"): return os.environ["VANGUARD_ROOT"]
+    if os.path.isdir("/workspace") and os.access("/workspace", os.W_OK): return "/workspace"
+    return os.path.join(os.path.expanduser("~"), ".vanguard", "workspace")
+ROOT = Path(_default_root()).resolve()
+ROOT.mkdir(parents=True, exist_ok=True)
 MAX_OUTPUT = int(os.environ.get("MEGA_MCP_MAX_OUTPUT", "60000"))
 LOG = Path(os.environ.get("MEGA_MCP_LOG", str(ROOT/"logs"/"mega-mcp.log")))
 LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -2798,8 +2828,184 @@ def S(t,desc,default=None,enum=None):
     if default is not None:d["default"]=default
     if enum is not None:d["enum"]=enum
     return d
+# Explicit MCP tool annotations (readOnly / destructive / idempotent / openWorld) for every tool.
+ANNOTATIONS = {
+    "fs_list_dir": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_tree": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_read_file": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_read_text_range": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_head": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_tail": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_write_file": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "fs_append_file": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "fs_patch_file": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "fs_replace_regex": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "fs_delete": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "fs_copy": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "fs_move": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "fs_mkdir": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_touch": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_stat": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_hash": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_find": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_glob": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_grep": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_diff": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_read_json": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_write_json": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "fs_disk_usage": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "fs_chmod": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "text_regex_search": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_regex_replace": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_split": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_join": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_word_count": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_stats": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_extract_urls": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_extract_emails": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_base64_encode": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_base64_decode": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_url_encode": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_url_decode": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_json_format": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_json_minify": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_yaml_parse": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_csv_profile": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_csv_to_json": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_csv_filter": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_markdown_toc": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_markdown_strip": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_html_to_text": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_diff": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "text_similarity": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "archive_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "archive_create_zip": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_extract_zip": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_create_tar": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_extract_tar": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_gzip": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_gunzip": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "archive_manifest": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "net_http_get": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_http_head": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_http_json": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_http_download": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    "net_dns_lookup": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_dns_reverse": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_tcp_check": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_port_scan_local": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "net_url_parse": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "net_url_join": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "net_ping": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_trace_route": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_public_ip": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_fetch_text": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_search": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_news": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_places": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_links": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "net_sitemap": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "sys_info": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_gpu_info": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_gpu_processes": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_cpu_info": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_memory_info": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_disk_info": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_env_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_env_get": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_process_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_process_kill": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "sys_process_start": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "sys_service_status": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_port_listen": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_uptime": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_kernel": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_load": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_sleep": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sys_watch_file": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_status": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_diff": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_log": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_show": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_branches": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_branch_create": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "git_checkout": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "git_commit": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "git_stash": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "git_fetch": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "git_pull": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "git_add": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "git_remotes": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_tags": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_blame": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "git_revert_file": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "py_run": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "py_compile": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "py_unittest": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "py_pip_install": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    "py_pip_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "py_venv": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "py_module_check": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "py_ast_check": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "py_eval": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+    "docker_ps": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "docker_images": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "docker_exec": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "docker_logs": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "docker_inspect": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "docker_start": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "docker_stop": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "docker_restart": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "sqlite_tables": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sqlite_schema": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sqlite_query": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "sqlite_execute": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    "csv_sql": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "json_sql": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "data_profile": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "parquet_profile": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_health": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_props": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_slots": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_models": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_tools": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_tokenize": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_detokenize": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_chat_test": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_completion_test": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_props_set": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "llama_slot_save": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "llama_slot_restore": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_status": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_logs": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_doctor": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_selftest": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_state": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "vanguard_restart_service": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "note_save": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "note_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "note_delete": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "todo_add": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "todo_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "todo_done": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "todo_remove": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "task_create": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "task_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "task_get": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "schedule_add": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    "schedule_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "schedule_remove": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False},
+    "artifact_register": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "artifact_verify": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "artifact_list": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "artifact_manifest": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    "artifact_bundle": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+}
+
 def reg(name,desc,props,required,fn):
-    TOOLS[name]={"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":False},"fn":fn}
+    if name not in ANNOTATIONS: raise KeyError(f"missing annotations for tool {name}")
+    TOOLS[name]={"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":False},
+                 "annotations":dict(ANNOTATIONS[name]),"fn":fn}
 
 # Filesystem / text / archive
 reg("fs_list_dir","List direct children of a workspace path.",{"path":S("string","Workspace path.","/workspace"),"depth":S("integer","Depth cap.",2)},[],tool_fs_list_dir)
@@ -3040,7 +3246,6 @@ def main():
 
 if __name__=="__main__":
     main()
-
 MEGA_MCP_PY
 chmod 700 "$MEGA_MCP_FILE"
 
@@ -3109,14 +3314,14 @@ def call(route, messages, max_tokens=2048, temperature=0.1):
                             "max_tokens":max(1,min(int(max_tokens),32768)),"stream":False},
                       timeout=int(route.get("timeout",900)))
     r.raise_for_status(); return r.json()
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def model_routes() -> str: return json.dumps(load_cfg(), ensure_ascii=False, indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def route_task(kind: str, prompt: str, max_tokens: int = 2048, temperature: float = 0.1) -> str:
     d = call(choose(kind), [{"role":"user","content":prompt}], max_tokens, temperature)
     msg = ((d.get("choices") or [{}])[0].get("message") or {})
     return json.dumps({"route":kind,"model":d.get("model"),"text":msg.get("content","")}, ensure_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def vision_analyze(path: str, prompt: str = "Analyze this image in detail.", max_tokens: int = 2048) -> str:
     p = Path(path).expanduser().resolve(); p.relative_to(ROOT)
     data = base64.b64encode(p.read_bytes()).decode("ascii")
@@ -3143,7 +3348,7 @@ def conn():
     try: c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS experiences_fts USING fts5(title,problem,solution,result,tags,content='experiences',content_rowid='id')")
     except sqlite3.OperationalError: pass
     return c
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def experience_record(kind: str, title: str, problem: str, solution: str, result: str = "", tags: str = "") -> str:
     with conn() as c:
         cur = c.execute("INSERT INTO experiences(ts,kind,title,problem,solution,result,tags) VALUES(?,?,?,?,?,?,?)",
@@ -3151,7 +3356,7 @@ def experience_record(kind: str, title: str, problem: str, solution: str, result
         try: c.execute("INSERT INTO experiences_fts(rowid,title,problem,solution,result,tags) VALUES(?,?,?,?,?,?)",(rid,title,problem,solution,result,tags))
         except sqlite3.OperationalError: pass
     return json.dumps({"stored":True,"id":rid})
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def experience_search(query: str, limit: int = 12) -> str:
     q = re.sub(r'[^A-Za-z0-9_ -]',' ',query).strip()
     with conn() as c:
@@ -3162,7 +3367,7 @@ def experience_search(query: str, limit: int = 12) -> str:
             like = '%' + query + '%'
             rows = c.execute("SELECT * FROM experiences WHERE problem LIKE ? OR solution LIKE ? OR title LIKE ? ORDER BY ts DESC LIMIT ?", (like,like,like,max(1,min(int(limit),100)))).fetchall()
     return json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def experience_stats() -> str:
     with conn() as c: return json.dumps(dict(c.execute("SELECT COUNT(*) AS count, MAX(ts) AS latest FROM experiences").fetchone()))
 if __name__ == "__main__": mcp.run(transport="stdio")
@@ -3177,21 +3382,21 @@ def rpc(tool, **args):
     timeout=max(15,min(int(args.pop("rpc_timeout",900)),3600))
     r=requests.post(BASE+"/rpc",json={"tool":tool,"args":args},timeout=timeout); r.raise_for_status()
     return json.dumps(r.json(),ensure_ascii=False,indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def mission_start(goal: str, plan_json: str = "", max_steps: int = 120, priority: int = 50) -> str:
     """Start a persistent autonomous mission."""
     return rpc("mission_start",goal=goal,plan_json=plan_json,max_steps=max_steps,priority=priority)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def mission_status(mission_id: str) -> str:return rpc("mission_status",mission_id=mission_id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def mission_list(limit: int = 50) -> str:return rpc("mission_list",limit=limit)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def mission_cancel(mission_id: str) -> str:return rpc("mission_cancel",mission_id=mission_id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def mission_resume(mission_id: str) -> str:return rpc("mission_resume",mission_id=mission_id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False})
 def mission_checkpoint(mission_id: str) -> str:return rpc("mission_checkpoint",mission_id=mission_id)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def worker_status() -> str:return rpc("worker_status")
 if __name__ == "__main__": mcp.run(transport="stdio")
 ORCH_MCP_PY
@@ -3211,7 +3416,7 @@ def plan_call(prompt, tokens=5000):
                           "temperature":0.1,"max_tokens":tokens,"stream":False},timeout=900)
     r.raise_for_status()
     return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content","")
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def create_plan(goal: str, context: str = "", max_steps: int = 12) -> str:
     n=max(2,min(int(max_steps),20))
     schema='{"mission_goal":"...","steps":[{"id":"s1","title":"...","task":"...","profile":"research|deep_research|coder|browser|data|ops|critic|readonly","depends_on":[],"priority":50,"verification":"..."}]}'
@@ -5035,7 +5240,11 @@ for tool in tb.tools.values():
             _params.append(inspect.Parameter(_k, inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Optional[_t]))
     fn.__signature__ = inspect.Signature(_params)
     fn.__annotations__ = {p.name: p.annotation for p in _params}
-    mcp.tool(fn)
+    # Explicit MCP tool annotations derived from the agent's own mutating flag.
+    _ro = not tool.mutating
+    _ann = {"readOnlyHint": _ro, "destructiveHint": not _ro,
+            "idempotentHint": _ro, "openWorldHint": tool.name in ("bash", "bg")}
+    mcp.tool(fn, annotations=_ann)
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
@@ -5083,7 +5292,7 @@ export VANGUARD_AGENT_VENV="${AGENT_VENV}"; export VANGUARD_AGENT_SCRIPT="${AGEN
 export LLAMA_PORT="\${LLAMA_PORT:-${LLAMA_PORT}}"
 export CTX_SIZE="\${CTX_SIZE:-${CTX_SIZE}}"
 export VANGUARD_MODEL="\${VANGUARD_MODEL:-${MODEL_ALIAS}}"
-export MAX_CONTEXT="\${MAX_CONTEXT:-131072}"
+export MAX_CONTEXT="\${MAX_CONTEXT:-262144}"
 export CONTEXT_PROBE="\${CONTEXT_PROBE:-1}"
 export BATCH_SIZE="\${BATCH_SIZE:-2048}"
 export UBATCH_SIZE="\${UBATCH_SIZE:-512}"
@@ -5460,38 +5669,108 @@ if [[ -n "${VANGUARD_API_KEY:-}" ]] && supports_flag --api-key; then LLAMA_CMD+=
 
 if command -v fuser >/dev/null 2>&1; then fuser -k "${LLAMA_PORT}/tcp" 2>/dev/null || true; sleep 1; fi
 
+# ---- model metadata (trained context, layer count) from the GGUF header ----
+MODEL_CTX_TRAIN=0; MODEL_LAYERS=0
+read -r MODEL_CTX_TRAIN MODEL_LAYERS < <(PYTHONPATH="${LLAMA_DIR:-/workspace/llama.cpp}/gguf-py:${PYTHONPATH:-}" "$PYTHON" - "$MODEL_FILE" <<'PY_GGUF' 2>/dev/null || echo "0 0"
+import sys
+try:
+    from gguf import GGUFReader
+    r = GGUFReader(sys.argv[1]); ctx = layers = 0
+    for k, f in r.fields.items():
+        if k.endswith(".context_length"): ctx = int(f.parts[f.data[0]][0])
+        if k.endswith(".block_count"): layers = int(f.parts[f.data[0]][0])
+    print(ctx, layers)
+except Exception:
+    print(0, 0)
+PY_GGUF
+)
+[[ "$MODEL_CTX_TRAIN" =~ ^[0-9]+$ ]] || MODEL_CTX_TRAIN=0
+[[ "$MODEL_LAYERS" =~ ^[0-9]+$ ]] || MODEL_LAYERS=0
+if (( MODEL_CTX_TRAIN > 0 && MAX_CONTEXT > MODEL_CTX_TRAIN )) && [[ "${ALLOW_CTX_OVER_TRAIN:-0}" != "1" ]]; then
+    log "Model was trained for ${MODEL_CTX_TRAIN} tokens; capping MAX_CONTEXT ${MAX_CONTEXT} -> ${MODEL_CTX_TRAIN} (ALLOW_CTX_OVER_TRAIN=1 to override)."
+    MAX_CONTEXT="$MODEL_CTX_TRAIN"
+fi
+log "Model metadata: trained context=${MODEL_CTX_TRAIN:-?} layers=${MODEL_LAYERS:-?} | target context=${MAX_CONTEXT} | offload=${OFFLOAD}"
+
 if [[ "${CONTEXT_PROBE}" == "1" ]]; then
-    CONTEXT_CANDIDATES=(
-        "${MAX_CONTEXT}" 131072 122880 114688 106496 98304 90112
-        81920 73728 65536 57344 49152 40960 32768 24576 16384
-    )
+    CONTEXT_CANDIDATES=("${MAX_CONTEXT}" 262144 229376 196608 163840 131072 98304 65536 49152 32768 24576 16384)
 else
     CONTEXT_CANDIDATES=("${CTX_SIZE}")
 fi
-CONTEXT_CANDIDATES=($(printf '%s\n' "${CONTEXT_CANDIDATES[@]}" | awk '/^[0-9]+$/{if(!seen[$0]++){print}}'))
-HEALTHY=0
+CONTEXT_CANDIDATES=($(printf '%s\n' "${CONTEXT_CANDIDATES[@]}" | awk -v max="$MAX_CONTEXT" -v min="$MIN_CONTEXT" \
+    '/^[0-9]+$/{ if (($0+0) <= (max+0) && ($0+0) >= (min+0) && !seen[$0]++) print }'))
+(( ${#CONTEXT_CANDIDATES[@]} )) || CONTEXT_CANDIDATES=("$MAX_CONTEXT")
+
+# Offload strategies tried for EACH context size, fastest first:
+#   gpu      : everything in VRAM
+#   fit      : llama.cpp --fit picks how many layers stay on the GPU for this context (newer builds)
+#   kv-ram   : all layers on the GPU, KV cache in system RAM (--no-kv-offload) - best for long context
+#   ngl:N    : only N layers on the GPU, the rest (and their KV) in system RAM
+OFFLOAD_STRATEGIES=(gpu)
+if [[ "$OFFLOAD" != "gpu" ]]; then
+    supports_flag '--fit ' && OFFLOAD_STRATEGIES+=(fit)
+    supports_flag --no-kv-offload && OFFLOAD_STRATEGIES+=(kv-ram)
+    _nl=$(( MODEL_LAYERS > 0 ? MODEL_LAYERS : 64 ))
+    for _pct in 85 70 55 40 25; do OFFLOAD_STRATEGIES+=("ngl:$(( _nl * _pct / 100 ))"); done
+fi
+
+build_attempt() {  # $1 = context, $2 = strategy -> fills LLAMA_CMD_CTX
+    local ctx="$1" strat="$2" i skip=0
+    LLAMA_CMD_CTX=()
+    for ((i=0; i<${#LLAMA_CMD[@]}; i++)); do
+        if (( skip )); then skip=0; continue; fi
+        case "${LLAMA_CMD[$i]}" in
+            --ctx-size) LLAMA_CMD_CTX+=(--ctx-size "$ctx"); skip=1 ;;
+            --n-gpu-layers)
+                skip=1
+                case "$strat" in
+                    fit) ;;                                   # let --fit decide
+                    ngl:*) LLAMA_CMD_CTX+=(--n-gpu-layers "${strat#ngl:}") ;;
+                    *) LLAMA_CMD_CTX+=(--n-gpu-layers "$GPU_LAYERS") ;;
+                esac ;;
+            *) LLAMA_CMD_CTX+=("${LLAMA_CMD[$i]}") ;;
+        esac
+    done
+    case "$strat" in
+        fit) LLAMA_CMD_CTX+=(--fit on) ;;
+        kv-ram) LLAMA_CMD_CTX+=(--no-kv-offload) ;;
+        ngl:*) supports_flag --no-kv-offload && [[ "${OFFLOAD_KV_WITH_LAYERS:-1}" == "1" ]] && LLAMA_CMD_CTX+=(--no-kv-offload) ;;
+    esac
+    return 0
+}
+
+HEALTHY=0; LLAMA_STRATEGY=""
 for candidate in "${CONTEXT_CANDIDATES[@]}"; do
     [[ "$candidate" =~ ^[0-9]+$ ]] || continue
-    log "Launching llama-server with context=${candidate}..."
-    LLAMA_CMD_CTX=("${LLAMA_CMD[@]}")
-    for ((i=0; i<${#LLAMA_CMD_CTX[@]}; i++)); do
-        if [[ "${LLAMA_CMD_CTX[$i]}" == "--ctx-size" ]] && (( i+1 < ${#LLAMA_CMD_CTX[@]} )); then LLAMA_CMD_CTX[$((i+1))]="$candidate"; fi
+    for strat in "${OFFLOAD_STRATEGIES[@]}"; do
+        build_attempt "$candidate" "$strat"
+        log "Launching llama-server: context=${candidate} strategy=${strat}"
+        nohup "${LLAMA_CMD_CTX[@]}" > "$LOG_DIR/llama-server.log" 2>&1 &
+        LLAMA_PID=$!; echo "$LLAMA_PID" > "$RUN_DIR/llama.pid"
+        HEALTHY=0
+        for _ in $(seq 1 $(( HEALTH_WAIT / 2 ))); do
+            curl -fsS "http://127.0.0.1:${LLAMA_PORT}/health" >/dev/null 2>&1 && { HEALTHY=1; break; }
+            kill -0 "$LLAMA_PID" 2>/dev/null || break
+            sleep 2
+        done
+        if [[ "$HEALTHY" == "1" ]]; then CTX_SIZE="$candidate"; LLAMA_STRATEGY="$strat"; break 2; fi
+        log "context=${candidate} strategy=${strat} failed."
+        grep -iE "out of memory|failed to allocate|cudaMalloc|error" "$LOG_DIR/llama-server.log" | tail -n 5 || true
+        kill "$LLAMA_PID" 2>/dev/null || true; sleep 2; kill -9 "$LLAMA_PID" 2>/dev/null || true
     done
-    nohup "${LLAMA_CMD_CTX[@]}" > "$LOG_DIR/llama-server.log" 2>&1 &
-    LLAMA_PID=$!; echo "$LLAMA_PID" > "$RUN_DIR/llama.pid"
-    HEALTHY=0
-    for _ in $(seq 1 120); do
-        curl -fsS "http://127.0.0.1:${LLAMA_PORT}/health" >/dev/null 2>&1 && { HEALTHY=1; break; }
-        kill -0 "$LLAMA_PID" 2>/dev/null || break
-        sleep 2
-    done
-    [[ "$HEALTHY" == "1" ]] && { CTX_SIZE="$candidate"; break; }
-    log "Context ${candidate} failed; retrying smaller."
-    tail -n 60 "$LOG_DIR/llama-server.log" || true
-    kill "$LLAMA_PID" 2>/dev/null || true; sleep 2; kill -9 "$LLAMA_PID" 2>/dev/null || true
 done
 [[ "$HEALTHY" == "1" ]] || { echo "LLAMA SERVER FAILED AT ALL CONTEXT SIZES"; tail -n 250 "$LOG_DIR/llama-server.log"; exit 1; }
-log "llama-server healthy with context=${CTX_SIZE}"
+printf '%q ' "${LLAMA_CMD_CTX[@]}" > "$RUN_DIR/llama-server.cmd"
+_real_ctx="$(curl -fsS -H "Authorization: Bearer ${VANGUARD_API_KEY}" "http://127.0.0.1:${LLAMA_PORT}/props" 2>/dev/null \
+    | "$PYTHON" -c 'import json,sys; d=json.load(sys.stdin); print((d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx") or "")' 2>/dev/null || true)"
+if [[ "$_real_ctx" =~ ^[0-9]+$ ]] && (( _real_ctx > 0 )) && (( _real_ctx != CTX_SIZE )); then
+    log "llama-server reports n_ctx=${_real_ctx} (requested ${CTX_SIZE})."; CTX_SIZE="$_real_ctx"
+fi
+case "$LLAMA_STRATEGY" in
+    gpu) ;;
+    *) log "NOTE: running with offload (${LLAMA_STRATEGY}). Long context works, generation is slower than all-in-VRAM." ;;
+esac
+log "llama-server healthy with context=${CTX_SIZE} (strategy=${LLAMA_STRATEGY})"
 
 ###############################################################################
 # VERIFY WEBUI HAS ALL TOOLS

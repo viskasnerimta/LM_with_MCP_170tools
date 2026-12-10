@@ -14,7 +14,7 @@ def call_serper(url, query, num_results):
                       json={"q": query, "num": n}, timeout=30)
     r.raise_for_status(); return r.json()
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_search(query: str, num_results: int = 10) -> str:
     """Search the web. query is a literal human-readable search string."""
     data = call_serper(SEARCH_URL, query, num_results); lines = []
@@ -26,7 +26,7 @@ def web_search(query: str, num_results: int = 10) -> str:
         lines.append(f"{i}. {item.get('title','')}\nURL: {item.get('link','')}\nSnippet: {item.get('snippet','')}\n")
     return "\n".join(lines) if lines else "No web results found."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 def web_news(query: str, num_results: int = 10) -> str:
     """Search current news. query is a literal human-readable search string."""
     data = call_serper(NEWS_URL, query, num_results); lines = []

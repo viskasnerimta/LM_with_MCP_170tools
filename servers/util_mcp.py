@@ -12,19 +12,19 @@ def _eval(n):
     if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS: return _OPS[type(n.op)](_eval(n.operand))
     raise ValueError("disallowed syntax")
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def calculate(expression: str) -> str:
     """Evaluate a literal arithmetic expression (+ - * / // % ** and parentheses only)."""
     try: return str(_eval(ast.parse(expression, mode="eval").body))
     except Exception as e: return f"ERROR: {e}"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def datetime_now(tz_offset_hours: float = 0.0) -> str:
     """Return the current date/time. tz_offset_hours shifts from UTC."""
     now = datetime.datetime.utcnow() + datetime.timedelta(hours=tz_offset_hours)
     return now.strftime("%Y-%m-%d %H:%M:%S") + f" (UTC{tz_offset_hours:+.1f})"
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def http_request(url: str, method: str = "GET", headers: str = "", body: str = "", timeout: int = 20) -> str:
     """Make an HTTP request. headers is a JSON object string."""
     method = method.upper().strip()

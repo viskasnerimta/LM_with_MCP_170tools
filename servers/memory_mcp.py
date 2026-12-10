@@ -135,7 +135,7 @@ def _index_documents(docs):
     index.insert_nodes(nodes)
     return len(nodes), [n.node_id for n in nodes]
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def index_memory(path: str = "", text: str = "", tags: str = "", title: str = "",
                  reindex: bool = False, recursive: bool = True) -> str:
     """Index content into the workspace memory RAG (Chroma at /workspace/memory)."""
@@ -193,7 +193,7 @@ def index_memory(path: str = "", text: str = "", tags: str = "", title: str = ""
              f"Collection: {COLLECTION}", f"Storage: {STORE_DIR}"]
     return "\n".join(lines)
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_search(query: str, top_k: int = 8, source_filter: str = "",
                   tags: str = "", min_score: float = 0.0) -> str:
     """Semantic search over the workspace memory RAG."""
@@ -217,7 +217,7 @@ def memory_search(query: str, top_k: int = 8, source_filter: str = "",
         if len(out) >= top_k: break
     return "\n".join(out) or "No relevant memory found."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_stats() -> str:
     """Return memory RAG collection size and storage path."""
     collection = _get_chroma()
@@ -225,7 +225,7 @@ def memory_stats() -> str:
             f"Vectors (chunks): {collection.count()}\n"
             f"Storage: {STORE_DIR}")
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def memory_list(limit: int = 30, kind: str = "") -> str:
     """List indexed memory sources (most recently indexed first)."""
     meta = _load_json(META_FILE, {"sources": {}})
@@ -237,7 +237,7 @@ def memory_list(limit: int = 30, kind: str = "") -> str:
     return "\n".join(f"[{info.get('kind','?')}] {src}"
                      for _, src, info in items) or "No indexed sources."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False})
 def memory_delete(source: str = "", id: str = "") -> str:
     """Delete memory by source path/id prefix or by exact chunk id."""
     collection = _get_chroma()
@@ -252,7 +252,7 @@ def memory_delete(source: str = "", id: str = "") -> str:
         return f"Deleted {deleted} chunk(s)."
     return "ERROR: provide source= or id=."
 
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False})
 def todo(action: str = "list", item: str = "", id: str = "", status: str = "") -> str:
     """Manage a persistent todo list. action: add | list | done | remove | clear_done."""
     items = _load_json(TODO_FILE, [])

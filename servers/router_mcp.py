@@ -23,14 +23,14 @@ def call(route, messages, max_tokens=2048, temperature=0.1):
                             "max_tokens":max(1,min(int(max_tokens),32768)),"stream":False},
                       timeout=int(route.get("timeout",900)))
     r.raise_for_status(); return r.json()
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def model_routes() -> str: return json.dumps(load_cfg(), ensure_ascii=False, indent=2)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def route_task(kind: str, prompt: str, max_tokens: int = 2048, temperature: float = 0.1) -> str:
     d = call(choose(kind), [{"role":"user","content":prompt}], max_tokens, temperature)
     msg = ((d.get("choices") or [{}])[0].get("message") or {})
     return json.dumps({"route":kind,"model":d.get("model"),"text":msg.get("content","")}, ensure_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 def vision_analyze(path: str, prompt: str = "Analyze this image in detail.", max_tokens: int = 2048) -> str:
     p = Path(path).expanduser().resolve(); p.relative_to(ROOT)
     data = base64.b64encode(p.read_bytes()).decode("ascii")

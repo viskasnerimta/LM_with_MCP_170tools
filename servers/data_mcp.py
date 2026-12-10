@@ -15,7 +15,7 @@ def chk(sql):
     if not re.match(r"^(SELECT|WITH|DESCRIBE|SUMMARIZE|EXPLAIN)\b",s,re.I):raise ValueError("read-only SQL only")
     if re.search(r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|COPY|ATTACH|INSTALL|LOAD|CALL)\b",s,re.I):raise ValueError("mutating blocked")
     return s
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_profile(pathname:str)->str:
     import duckdb
     p=path(pathname); con=duckdb.connect(); rel=source(p)
@@ -23,7 +23,7 @@ def data_profile(pathname:str)->str:
     sample=con.execute(f"SELECT * FROM {rel} LIMIT 10").fetchdf()
     return json.dumps({"file":str(p),"schema":[list(r) for r in rows],"sample":sample.to_dict(orient="records")},
                       default=str,ensure_ascii=False,indent=2)[:80000]
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_query(pathname:str,sql:str,limit:int=500)->str:
     import duckdb
     p=path(pathname); s=chk(sql); rel=source(p)
@@ -31,7 +31,7 @@ def data_query(pathname:str,sql:str,limit:int=500)->str:
     if not re.search(r"\bdata\b",q,re.I): q="SELECT * FROM data LIMIT 10"
     con=duckdb.connect(); con.execute("SET threads=4")
     return con.execute(q).fetchdf().head(max(1,min(int(limit),5000))).to_json(orient="records",force_ascii=False)
-@mcp.tool
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def data_sample(pathname:str,limit:int=50)->str:
     import duckdb
     p=path(pathname); con=duckdb.connect()
