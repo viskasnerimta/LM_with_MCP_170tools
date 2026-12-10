@@ -5761,7 +5761,7 @@ for candidate in "${CONTEXT_CANDIDATES[@]}"; do
 done
 [[ "$HEALTHY" == "1" ]] || { echo "LLAMA SERVER FAILED AT ALL CONTEXT SIZES"; tail -n 250 "$LOG_DIR/llama-server.log"; exit 1; }
 printf '%q ' "${LLAMA_CMD_CTX[@]}" > "$RUN_DIR/llama-server.cmd"
-_real_ctx="$(curl -fsS -H "Authorization: Bearer ${VANGUARD_API_KEY}" "http://127.0.0.1:${LLAMA_PORT}/props" 2>/dev/null \
+_real_ctx="$(curl -fsS -H "Authorization: Bearer ${VANGUARD_API_KEY:-}" "http://127.0.0.1:${LLAMA_PORT}/props" 2>/dev/null \
     | "$PYTHON" -c 'import json,sys; d=json.load(sys.stdin); print((d.get("default_generation_settings") or {}).get("n_ctx") or d.get("n_ctx") or "")' 2>/dev/null || true)"
 if [[ "$_real_ctx" =~ ^[0-9]+$ ]] && (( _real_ctx > 0 )) && (( _real_ctx != CTX_SIZE )); then
     log "llama-server reports n_ctx=${_real_ctx} (requested ${CTX_SIZE})."; CTX_SIZE="$_real_ctx"
