@@ -10,7 +10,7 @@ AGENT_SCRIPT = os.environ.get("VANGUARD_AGENT_SCRIPT", "/workspace/agent/vanguar
 os.environ.setdefault("VANGUARD_ROOT", "/workspace")
 os.environ.setdefault("VANGUARD_CONFIG_DIR", "/workspace/vanguard_config")
 os.environ.setdefault("VANGUARD_STATE_DIR", "/workspace/agent_state")
-os.environ.setdefault("VANGUARD_WORKDIR", "/workspace/agent_workspace")
+os.environ.setdefault("VANGUARD_WORKDIR", "/workspace")
 
 spec = importlib.util.spec_from_file_location("vanguard_agent", AGENT_SCRIPT)
 va = importlib.util.module_from_spec(spec); sys.modules["vanguard_agent"] = va; spec.loader.exec_module(va)

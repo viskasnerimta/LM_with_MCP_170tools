@@ -48,7 +48,7 @@ RUN_DIR="${ROOT}/run"
 AGENT_DIR="${ROOT}/agent"
 AGENT_VENV="${AGENT_DIR}/venv"
 AGENT_STATE_DIR="${ROOT}/agent_state"
-AGENT_WORKDIR="${ROOT}/agent_workspace"
+AGENT_WORKDIR="${AGENT_WORKDIR:-${ROOT}}"
 CODE_SANDBOX_DIR="${ROOT}/code_sandbox"
 CODE_SANDBOX_VENV="${CODE_SANDBOX_DIR}/venv"
 SKILLS_DIR="${CONFIG_DIR}/skills"
@@ -3708,7 +3708,7 @@ ROOT = os.environ.get("VANGUARD_ROOT", "/workspace")
 CONFIG_DIR = os.environ.get("VANGUARD_CONFIG_DIR", os.path.join(ROOT, "vanguard_config"))
 STATE_DIR = os.environ.get("VANGUARD_STATE_DIR", os.path.join(ROOT, "agent_state"))
 RUN_DIR = os.path.join(ROOT, "run")
-WORKSPACE = os.environ.get("VANGUARD_WORKDIR", os.path.join(ROOT, "agent_workspace"))
+WORKSPACE = os.environ.get("VANGUARD_WORKDIR", ROOT)
 PORT = os.environ.get("LLAMA_PORT", "10100")
 BASE_URL = os.environ.get("VANGUARD_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 API_KEY = os.environ.get("VANGUARD_API_KEY", "")
@@ -5275,7 +5275,7 @@ AGENT_SCRIPT = os.environ.get("VANGUARD_AGENT_SCRIPT", "/workspace/agent/vanguar
 os.environ.setdefault("VANGUARD_ROOT", "/workspace")
 os.environ.setdefault("VANGUARD_CONFIG_DIR", "/workspace/vanguard_config")
 os.environ.setdefault("VANGUARD_STATE_DIR", "/workspace/agent_state")
-os.environ.setdefault("VANGUARD_WORKDIR", "/workspace/agent_workspace")
+os.environ.setdefault("VANGUARD_WORKDIR", "/workspace")
 
 spec = importlib.util.spec_from_file_location("vanguard_agent", AGENT_SCRIPT)
 va = importlib.util.module_from_spec(spec); sys.modules["vanguard_agent"] = va; spec.loader.exec_module(va)
